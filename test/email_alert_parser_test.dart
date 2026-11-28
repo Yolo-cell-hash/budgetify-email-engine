@@ -1,0 +1,265 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:budget_tracker/models/transaction_model.dart';
+import 'package:budget_tracker/services/bank_directory.dart';
+import 'package:budget_tracker/services/email_alert_parser.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+/// Gmail's own Authentication-Results line for a genuine HDFC alert, as it
+/// appears on the real 2026-11-23 UPI email.
+const _gmailPass = 'mx.google.com; '
+    'dkim=pass header.i=@hdfcbank.bank.in header.s=acls03 header.b=uSfCt2me; '
+    'spf=pass (google.com: domain of x@comm2.hdfcbank.bank.in designates '
+    '54.240.100.199 as permitted sender) smtp.mailfrom=x@comm2.hdfcbank.bank.in; '
+    'dmarc=pass (p=REJECT sp=REJECT dis=NONE) header.from=hdfcbank.bank.in';
+
+/// The footer every HDFC alert ends with, as text. It is NOT part of the
+/// fixture bodies, so each sample is also read with it put back.
+const _footer =
+    '\n\nFor more details on Service charges and Fees, click here.\n\n© HDFC Bank';
+
+void main() {
+  final fixture = jsonDecode(
+    File('test/fixtures/emails/hdfc_alerts.json').readAsStringSync(),
+  ) as Map<String, dynamic>;
+  final samples = (fixture['samples'] as List).cast<Map<String, dynamic>>();
+  final received = DateTime(2026, 11, 28, 9, 15);
+
+  group('every real HDFC alert in the corpus', () {
+    for (final s in samples) {
+      final expected = s['expected'] as Map<String, dynamic>;
+      for (final withFooter in [false, true]) {
+        final label = '${s['id']}${withFooter ? ' (footer left in)' : ''}';
+        test(label, () {
+          final result = EmailAlertParser.parseText(
+            from: s['from'] as String,
+            text: '${s['body']}${withFooter ? _footer : ''}',
+            receivedAt: received,
+          );
+          if (expected['kind'] == 'ignore') {
+            expect(result.transaction, isNull,
+                reason: expected['why'] as String);
+            return;
+          }
+          final t = result.transaction;
+          expect(t, isNotNull, reason: result.skipped);
+          expect(t!.type.name, expected['type']);
+          expect(t.amount, closeTo((expected['amount'] as num).toDouble(), 0.001));
+          expect(t.accountInfo, expected['account']);
+          expect(
+            t.merchantName?.toLowerCase(),
+            contains((expected['payee'] as String).toLowerCase()),
+          );
+          expect(t.merchantName, isNot('Bank Charges'));
+          final date = DateTime.parse(expected['date'] as String);
+          expect(
+            DateTime(t.detectedAt.year, t.detectedAt.month, t.detectedAt.day),
+            date,
+          );
+          if (expected['time'] != null) {
+            final hms = (expected['time'] as String).split(':').map(int.parse);
+            expect(
+              [t.detectedAt.hour, t.detectedAt.minute, t.detectedAt.second],
+              hms.toList(),
+            );
+          }
+          if (expected['ref'] != null) expect(result.upiRef, expected['ref']);
+          // Every template-read row is a clean parse: no review flags, a
+          // bank-email provenance line, and an EMAIL: sender that still
+          // files under HDFC Bank.
+          expect(t.reviewReasons, isNull);
+          expect(t.parseSource, startsWith('HDFC email · '));
+          expect(EmailAlertParser.isEmailSender(t.sender), isTrue);
+          expect(BankDirectory.forSender(t.sender).name, 'HDFC Bank');
+          // Only the alert paragraph is stored — never the footer.
+          expect(t.message, isNot(contains('Service charges')));
+        });
+      }
+    }
+  });
+
+  group('payee details', () {
+    Map<String, dynamic> sample(String id) =>
+        samples.firstWhere((s) => s['id'] == id);
+
+    TransactionModel read(String id) => EmailAlertParser.parseText(
+          from: sample(id)['from'] as String,
+          text: sample(id)['body'] as String,
+          receivedAt: received,
+        ).transaction!;
+
+    test('honorific is dropped from a truncated UPI name', () {
+      expect(read('upi_debit_truncated_name_100').merchantName,
+          'Ramesh Chandra Sh');
+    });
+
+    test('UPI credit reads the account, not the sender VPA digits', () {
+      // The SMS parser took "XX5209" from "(VPA: ******5209@upi)".
+      expect(read('upi_credit_new_template_78').accountInfo, 'XX9463');
+    });
+
+    test('narration fields keep only the name', () {
+      expect(read('account_debit_flywire_lakh_grouping').merchantName,
+          'Flywire');
+      expect(read('deposit_rd_closure_30358').merchantName, 'Rd Closure');
+    });
+
+    test('a person is not filed under a merchant keyword hiding in the name',
+        () {
+      // "VI " (Vodafone Idea) sits inside "RAVI SURESH".
+      expect(read('upi_debit_person_unmasked_vpa').category, isNull);
+      expect(read('upi_debit_old_template_580').category, isNull);
+    });
+
+    test('a known merchant name is still categorised', () {
+      final r = EmailAlertParser.parseText(
+        from: 'alerts@hdfcbank.bank.in',
+        text: 'Dear Customer, Rs.240.00 is debited from your account ending '
+            '9463 towards VPA swiggy.stores@axb (SWIGGY LIMITED) on 01-12-26. '
+            'UPI transaction reference no.: 133300000002.',
+        receivedAt: received,
+      );
+      expect(r.transaction!.category, 'Food & Dining');
+      expect(r.transaction!.isClassified, isTrue);
+    });
+
+    test('a card reversal is a refund credit', () {
+      final t = read('credit_card_refund_484');
+      expect(t.type, TransactionType.credit);
+      expect(t.category, 'Refund');
+    });
+
+    test('a UPI alert naming nobody falls back to the payee placeholder', () {
+      final r = EmailAlertParser.parseText(
+        from: 'alerts@hdfcbank.bank.in',
+        text: 'Dear Customer, Rs.40.00 is debited from your account ending '
+            '9463 towards VPA ******1234@ybl () on 01-12-26. UPI transaction '
+            'reference no.: 133300000001.',
+        receivedAt: received,
+      );
+      expect(r.transaction!.merchantName, 'UPI Transfer');
+      expect(r.transaction!.reviewReasons, ReviewReasons.payeeUnknown);
+    });
+
+    test('an unknown shape keeps amount and direction, payee left to review',
+        () {
+      final r = EmailAlertParser.parseText(
+        from: 'alerts@hdfcbank.bank.in',
+        text: 'Dear Customer, Rs.450.00 has been debited from your HDFC Bank '
+            'account XX9463 for a NEW KIND OF PAYMENT on 01-12-26. Warm '
+            'regards, HDFC Bank',
+        receivedAt: received,
+      );
+      final t = r.transaction!;
+      expect(t.amount, 450);
+      expect(t.type, TransactionType.debit);
+      expect(t.merchantName, isNull);
+      expect(t.reviewReasons, contains(ReviewReasons.payeeUnknown));
+      expect(t.parseSource, 'HDFC email · no template');
+    });
+  });
+
+  group('HTML', () {
+    final html =
+        File('test/fixtures/emails/hdfc_upi_debit.html').readAsStringSync();
+
+    test('the alert paragraph is cut out of the real template', () {
+      expect(
+        EmailAlertParser.alertText(EmailAlertParser.htmlToText(html)),
+        "Dear Customer, Greetings from HDFC Bank! Rs.100.00 is debited from "
+        "your account ending 9463 towards VPA *********jad3@okaxis (SNEHA "
+        "SUNIL JADHAV) on 23-11-26. UPI transaction reference no.: "
+        "133267766765. If you did not authorize this transaction, please "
+        "report it immediately at: a. When in India (Toll free): 1800 258 "
+        "6161 b. When abroad: 9122 61606160 c. Or SMS 'BLOCK UPI' to "
+        "7308080808. We're here to support you in every step of the way. "
+        "Warm regards, HDFC Bank",
+      );
+    });
+
+    test('a trusted HTML email reads end to end', () {
+      final r = EmailAlertParser.parse(EmailAlert(
+        from: 'alerts@hdfcbank.bank.in',
+        subject: '❗ You have done a UPI txn. Check details!',
+        html: html,
+        receivedAt: DateTime(2026, 11, 23, 22, 5),
+        authenticationResults: _gmailPass,
+      ));
+      final t = r.transaction!;
+      expect(t.amount, 100);
+      expect(t.type, TransactionType.debit);
+      expect(t.merchantName, 'Sneha Sunil Jadhav');
+      expect(t.accountInfo, 'XX9463');
+      expect(t.detectedAt, DateTime(2026, 11, 23, 22, 5));
+      expect(r.upiRef, '133267766765');
+    });
+
+    test('entities are decoded and markup never leaks', () {
+      expect(
+        EmailAlertParser.htmlToText(
+            '<p>Rs.&nbsp;10&#46;00 to A&amp;B<br/>&#x20B9;5 &copy;</p>'),
+        'Rs. 10.00 to A&B\n₹5 ©',
+      );
+    });
+  });
+
+  group('sender trust', () {
+    test('Gmail-authenticated HDFC address is trusted', () {
+      expect(
+          EmailAlertParser.isTrusted('Alerts@HDFCBank.bank.in', _gmailPass),
+          isTrue);
+    });
+
+    test('a lookalike address is refused even with a passing header', () {
+      expect(
+        EmailAlertParser.isTrusted(
+          'alerts@hdfcbank-secure.com',
+          _gmailPass.replaceAll('hdfcbank.bank.in', 'hdfcbank-secure.com'),
+        ),
+        isFalse,
+      );
+    });
+
+    test('DMARC failure is refused', () {
+      expect(
+        EmailAlertParser.isTrusted('alerts@hdfcbank.bank.in',
+            _gmailPass.replaceFirst('dmarc=pass', 'dmarc=fail')),
+        isFalse,
+      );
+    });
+
+    test('DMARC passing for a different From domain is refused', () {
+      expect(
+        EmailAlertParser.isTrusted('alerts@hdfcbank.bank.in',
+            _gmailPass.replaceFirst('header.from=hdfcbank.bank.in',
+                'header.from=evil.example')),
+        isFalse,
+      );
+    });
+
+    test('a header not written by Gmail is refused', () {
+      // A sender can put its own Authentication-Results line in a message.
+      expect(
+        EmailAlertParser.isTrusted('alerts@hdfcbank.bank.in',
+            _gmailPass.replaceFirst('mx.google.com', 'mail.evil.example')),
+        isFalse,
+      );
+      expect(
+          EmailAlertParser.isTrusted('alerts@hdfcbank.bank.in', null), isFalse);
+    });
+
+    test('an untrusted email produces nothing', () {
+      final html =
+          File('test/fixtures/emails/hdfc_upi_debit.html').readAsStringSync();
+      final r = EmailAlertParser.parse(EmailAlert(
+        from: 'alerts@hdfcbank.bank.in',
+        subject: 'UPI txn',
+        html: html,
+        receivedAt: received,
+      ));
+      expect(r.transaction, isNull);
+      expect(r.skipped, 'untrusted sender');
+    });
+  });
+}

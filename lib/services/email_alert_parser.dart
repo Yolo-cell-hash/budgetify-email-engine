@@ -1,0 +1,586 @@
+import '../models/transaction_model.dart';
+import 'sms_parser_service.dart';
+
+/// One bank alert email, as the mail reader hands it over.
+class EmailAlert {
+  /// The bare sender address ("alerts@hdfcbank.bank.in"), any case.
+  final String from;
+
+  final String subject;
+
+  /// The decoded text/html part. HDFC sends nothing else — there is no
+  /// text/plain alternative to fall back on.
+  final String html;
+
+  /// When the mailbox received it, in local time. Used only when the alert
+  /// itself gives no date.
+  final DateTime receivedAt;
+
+  /// The value of the Authentication-Results header that Gmail itself added
+  /// (the one whose authserv-id is "mx.google.com"), or null when absent.
+  /// See [EmailAlertParser.isTrusted] for why only that one counts.
+  final String? authenticationResults;
+
+  const EmailAlert({
+    required this.from,
+    required this.subject,
+    required this.html,
+    required this.receivedAt,
+    this.authenticationResults,
+  });
+}
+
+/// What reading one alert email produced.
+class EmailAlertResult {
+  /// The transaction, or null when the email is not one (or not trusted).
+  final TransactionModel? transaction;
+
+  /// The 12-digit UPI reference when the alert carries one. The same number
+  /// appears in the bank's SMS for the same payment, so it is the exact key
+  /// for matching an email to an SMS that already recorded it.
+  final String? upiRef;
+
+  /// Why no transaction came out, when none did — for logs and tests.
+  final String? skipped;
+
+  const EmailAlertResult._(this.transaction, this.upiRef, this.skipped);
+
+  const EmailAlertResult.skip(String reason) : this._(null, null, reason);
+
+  bool get isTransaction => transaction != null;
+}
+
+/// Reads bank alert EMAILS into transactions.
+///
+/// **Why email at all.** From 1 Jan 2027 HDFC stops sending SMS for UPI
+/// payments of ₹500 or less, and RBI's alert rules let any bank do the same:
+/// SMS is only mandatory above ₹500, while an email is mandatory for every
+/// electronic transaction. The email is the one channel that stays complete.
+///
+/// **Why a separate reader instead of feeding emails to [SmsParserService].**
+/// That was tried first, on 21 real HDFC alerts (test/fixtures/emails). The
+/// SMS parser read the amount and direction right on 14 of 15, but named the
+/// payee right on none: the emails say "towards VPA x (NAME)", "at MERCHANT
+/// on", "Sender: NAME (VPA: …)" — sentence shapes no SMS uses. And the footer
+/// every HDFC email carries ("For more details on Service charges and
+/// Fees") set off the bank-fee rule, so with it left in, five payees became
+/// "Bank Charges" and four transactions vanished. So this reader:
+///
+/// 1. accepts only exact bank addresses that Gmail authenticated
+///    ([isTrusted]) — an email From line can be forged; a DLT SMS header
+///    cannot;
+/// 2. turns the HTML into text and keeps only the alert paragraph
+///    ([alertText]);
+/// 3. drops the emails that move no money ([_ignoreRules]);
+/// 4. reads the bank's own email sentences ([_templates]);
+/// 5. falls back to [SmsParserService] only for an amount and direction when
+///    no template fits, with the payee left for the user to confirm.
+///
+/// The templates live here, not in `BankTemplates`, on purpose: that pack is
+/// shared with SMS parsing and with the alias keys stored for SMS rows, and
+/// nothing about email may change how an SMS reads.
+///
+/// **Rows this produces must never be re-read by [SmsParserService].** The
+/// heal migrations re-parse stored SMS bodies; an email body put through
+/// them would lose its payee. Email rows are marked by [senderPrefix].
+class EmailAlertParser {
+  /// Prefix on the stored sender of every email-sourced row:
+  /// "EMAIL:alerts@hdfcbank.bank.in". It still names the bank, so
+  /// `BankDirectory.forSender` files the row under HDFC Bank, and it tells
+  /// SMS-only code paths to leave the row alone.
+  static const String senderPrefix = 'EMAIL:';
+
+  /// Addresses whose alerts are read, mapped to the bank that sends them.
+  /// Exact matches only. HDFC moved from hdfcbank.net to hdfcbank.bank.in in
+  /// early 2026; mail from both is still in people's inboxes.
+  static const Map<String, String> trustedSenders = {
+    'alerts@hdfcbank.bank.in': 'HDFC',
+    'alerts@hdfcbank.net': 'HDFC',
+  };
+
+  static bool isEmailSender(String sender) =>
+      sender.startsWith(senderPrefix);
+
+  /// Whether an email really came from a bank this reader knows.
+  ///
+  /// The address must be one of [trustedSenders], and Gmail must have
+  /// checked it: [authenticationResults] has to be Gmail's own header
+  /// ("mx.google.com; …") saying `dmarc=pass` for the From domain. HDFC
+  /// publishes a DMARC policy of p=REJECT, so mail that only pretends to be
+  /// from hdfcbank.bank.in fails that check and never gets this far.
+  ///
+  /// Only Gmail's header counts. A sender can put any Authentication-Results
+  /// line of its own into a message; the mail reader must pass the one Gmail
+  /// added, and this refuses anything not stamped by mx.google.com.
+  static bool isTrusted(String from, String? authenticationResults) {
+    final address = from.trim().toLowerCase();
+    if (!trustedSenders.containsKey(address)) return false;
+    final results = authenticationResults?.trim();
+    if (results == null ||
+        !results.toLowerCase().startsWith('mx.google.com')) {
+      return false;
+    }
+    final domain = address.substring(address.indexOf('@') + 1);
+    final dmarc = RegExp(
+      r'\bdmarc=pass\b[^;]*?\bheader\.from=([\w.\-]+)',
+      caseSensitive: false,
+    ).firstMatch(results);
+    return dmarc != null && dmarc.group(1)!.toLowerCase() == domain;
+  }
+
+  /// Read one alert email.
+  static EmailAlertResult parse(EmailAlert alert) {
+    if (!isTrusted(alert.from, alert.authenticationResults)) {
+      return const EmailAlertResult.skip('untrusted sender');
+    }
+    return parseText(
+      from: alert.from,
+      text: htmlToText(alert.html),
+      receivedAt: alert.receivedAt,
+    );
+  }
+
+  /// Read the text of an alert whose sender has ALREADY been checked with
+  /// [isTrusted]. [text] may be the whole email as text; the alert paragraph
+  /// is cut out of it here.
+  static EmailAlertResult parseText({
+    required String from,
+    required String text,
+    required DateTime receivedAt,
+  }) {
+    final address = from.trim().toLowerCase();
+    final bank = trustedSenders[address];
+    if (bank == null) return const EmailAlertResult.skip('untrusted sender');
+
+    final body = alertText(text);
+    if (body.isEmpty) return const EmailAlertResult.skip('no alert text');
+
+    for (final (reason, rule) in _ignoreRules) {
+      if (rule.hasMatch(body)) return EmailAlertResult.skip(reason);
+    }
+
+    final sender = '$senderPrefix$address';
+    for (final template in _templates[bank] ?? const <_EmailTemplate>[]) {
+      final match = template.pattern.firstMatch(body);
+      if (match == null) continue;
+      final built = template.build(match, body, sender, bank, receivedAt);
+      if (built != null) return built;
+    }
+
+    // No template fits — a format this reader hasn't seen. The SMS parser
+    // still reads amount and direction well on email text (14 of 15 in the
+    // corpus), but not the payee, so the payee is dropped and the row goes
+    // to the review queue instead of carrying a guessed name.
+    final fallback = SmsParserService.parseTransaction(sender, body, receivedAt);
+    if (fallback == null) return const EmailAlertResult.skip('not a transaction');
+    final reasons = {
+      ...?fallback.reviewReasons?.split(','),
+      ReviewReasons.payeeUnknown,
+    }..remove('');
+    return EmailAlertResult._(
+      TransactionModel(
+        amount: fallback.amount,
+        type: fallback.type,
+        sender: sender,
+        message: body,
+        detectedAt: receivedAt,
+        accountInfo: fallback.accountInfo,
+        category: null,
+        isClassified: false,
+        parseSource: '$bank email · no template',
+        reviewReasons: reasons.join(','),
+      ),
+      _upiRefIn(body),
+      null,
+    );
+  }
+
+  // ── HTML → text ─────────────────────────────────────────────────────────
+
+  /// Plain text of an HTML email: one line per <br>, a blank line between
+  /// table cells and paragraphs, entities decoded. Nothing is fetched —
+  /// images and tracking pixels are dropped with the rest of the markup.
+  static String htmlToText(String html) {
+    var s = html
+        .replaceAll(RegExp(r'<!--[\s\S]*?-->'), ' ')
+        .replaceAll(
+          RegExp(r'<(head|style|script|title)\b[\s\S]*?</\1\s*>',
+              caseSensitive: false),
+          ' ',
+        )
+        .replaceAll(RegExp(r'<br\s*/?>', caseSensitive: false), '\n')
+        .replaceAll(
+          RegExp(r'</(td|tr|p|div|table|li|h[1-6])\s*>', caseSensitive: false),
+          '\n\n',
+        )
+        .replaceAll(RegExp(r'<[^>]*>'), ' ');
+    s = _decodeEntities(s);
+    final lines = s
+        .split('\n')
+        .map((l) => l.replaceAll(RegExp(r'[ \t\r ]+'), ' ').trim())
+        .toList();
+    return lines.join('\n').replaceAll(RegExp(r'\n{3,}'), '\n\n').trim();
+  }
+
+  static String _decodeEntities(String s) {
+    const named = {
+      'amp': '&',
+      'lt': '<',
+      'gt': '>',
+      'quot': '"',
+      'apos': "'",
+      'nbsp': ' ',
+      'copy': '©',
+      'reg': '®',
+      'rsquo': '’',
+      'lsquo': '‘',
+      'ldquo': '“',
+      'rdquo': '”',
+      'ndash': '–',
+      'mdash': '—',
+      'hellip': '…',
+      'rupee': '₹',
+    };
+    return s.replaceAllMapped(
+      RegExp(r'&(#x[0-9a-fA-F]+|#\d+|[a-zA-Z]+);'),
+      (m) {
+        final code = m.group(1)!;
+        if (code.startsWith('#x') || code.startsWith('#X')) {
+          final v = int.tryParse(code.substring(2), radix: 16);
+          return v == null ? m.group(0)! : String.fromCharCode(v);
+        }
+        if (code.startsWith('#')) {
+          final v = int.tryParse(code.substring(1));
+          return v == null ? m.group(0)! : String.fromCharCode(v);
+        }
+        return named[code.toLowerCase()] ?? m.group(0)!;
+      },
+    );
+  }
+
+  // ── The alert paragraph ─────────────────────────────────────────────────
+
+  /// Where the bank's footer starts. Everything from here on is boilerplate
+  /// the bank attaches to every email — and the first of these is exactly
+  /// the line that made the SMS parser file payees as "Bank Charges".
+  static final RegExp _footer = RegExp(
+    r'For more details on Service charges|©|\(c\)\s*HDFC Bank',
+    caseSensitive: false,
+  );
+
+  /// The alert itself, on one line: from the greeting ("Dear Customer,",
+  /// "Dear Cardholder,", "Dear JAY RAJESH KEER,") to the footer, whitespace
+  /// collapsed. Works on [htmlToText] output and on already-flat text.
+  static String alertText(String text) {
+    var body = text;
+    final start = RegExp(r'\bDear\b').firstMatch(body);
+    if (start != null) body = body.substring(start.start);
+    final end = _footer.firstMatch(body);
+    if (end != null) body = body.substring(0, end.start);
+    return body.replaceAll(RegExp(r'\s+'), ' ').trim();
+  }
+
+  // ── Emails that move no money ───────────────────────────────────────────
+
+  /// Checked before any template. Each one is a real HDFC email that names
+  /// an amount without that amount leaving or reaching the account.
+  static final List<(String, RegExp)> _ignoreRules = [
+    // "823354 is the OTP for the transaction of INR 269.00 at …" — the
+    // purchase itself arrives as its own email.
+    ('otp', RegExp(r'\bOTP\b')),
+    // "a transaction using your … Debit Card … could not be completed",
+    // "the transaction of Rs. 2369.14 … has declined",
+    // "a transaction of Rs. 204.00 … was declined at SWIGGY".
+    (
+      'failed payment',
+      RegExp(r'could not be completed|\bdeclined\b', caseSensitive: false),
+    ),
+    // "Your Auto-Pay instalment for Recurring Deposit … has failed".
+    ('failed payment', RegExp(r'\bhas failed\b', caseSensitive: false)),
+    // "Your monthly instalment of INR 2500.00 … is due on 29-JAN-26."
+    ('reminder', RegExp(r'\bis due on\b', caseSensitive: false)),
+    // The forex markup notice: "Your HDFC Bank Debit Card ending in XX7531
+    // was used for an international purchase of INR 474.39 …". It is a
+    // SECOND email about a purchase that already had its own alert ("Rs.474.39
+    // debited via Debit Card **7531"); reading it would count the spend twice.
+    (
+      'repeat notice',
+      RegExp(r'was used for an international purchase', caseSensitive: false),
+    ),
+  ];
+
+  // ── HDFC's email sentences ──────────────────────────────────────────────
+
+  static const String _amt = r'(?:Rs\.?|INR)\s*(?:INR\s*)?(?<amount>[\d,]+(?:\.\d+)?)';
+
+  /// Per-bank email templates, tried in order on the one-line alert text.
+  /// Each comes from a real email in test/fixtures/emails/hdfc_alerts.json.
+  /// Named groups: amount, acct, payee, vpa, date, time, ref.
+  static final Map<String, List<_EmailTemplate>> _templates = {
+    'HDFC': [
+      // "Rs.20.00 is debited from your account ending 9463 towards VPA
+      //  **************0425@yesbankltd (INSTANT RETAIL INDIA LIMITED) on
+      //  26-10-26. UPI transaction reference no.: 131869869521."
+      _EmailTemplate(
+        'UPI debit',
+        TransactionType.debit,
+        '$_amt is debited from your account ending X*(?<acct>\\d{4}) '
+            r'towards VPA (?<vpa>\S+) \((?<payee>[^)]*)\) on (?<date>\d{2}-\d{2}-\d{2})'
+            r'.*?reference no\.?:?\s*(?<ref>\d{12})',
+      ),
+      // Template in use until early 2026, from alerts@hdfcbank.net:
+      // "Rs.580.00 has been debited from account 9463 to VPA
+      //  vyapar.171813587894@hdfcbank SWAD SURUCHI RESTAURANT on 23-03-26.
+      //  Your UPI transaction reference number is 120478241050."
+      _EmailTemplate(
+        'UPI debit',
+        TransactionType.debit,
+        '$_amt has been debited from account X*(?<acct>\\d{4}) '
+            r'to VPA (?<vpa>\S+)(?: (?<payee>.+?))? on (?<date>\d{2}-\d{2}-\d{2})'
+            r'.*?reference number is (?<ref>\d{12})',
+      ),
+      // "Rs.78.00 has been successfully credited to your HDFC Bank account
+      //  ending in 9463. Transaction Details: a. Date: 24-11-26 b. Sender:
+      //  ANIL KUMAR SHAH (VPA: ******5209@upi) c. UPI Reference No.:
+      //  123609948435" — the sender's VPA digits must not be read as the
+      //  account, which is what the SMS parser did (XX5209).
+      _EmailTemplate(
+        'UPI credit',
+        TransactionType.credit,
+        '$_amt has been successfully credited to your HDFC Bank account '
+            r'ending in X*(?<acct>\d{4})\..*?Date: (?<date>\d{2}-\d{2}-\d{2})'
+            r'.*?Sender: (?<payee>.+?) \(VPA: (?<vpa>[^)\s]+)\)'
+            r'.*?Reference No\.?:?\s*(?<ref>\d{12})',
+      ),
+      // Until early 2026: "Rs. 1180.36 is successfully credited to your
+      // account **9463 by VPA phonepemerchant@yesbank PhonePe on 09-01-26.
+      // Your UPI transaction reference number is 600925325419."
+      _EmailTemplate(
+        'UPI credit',
+        TransactionType.credit,
+        '$_amt is successfully credited to your account \\**(?<acct>\\d{4}) '
+            r'by VPA (?<vpa>\S+)(?: (?<payee>.+?))? on (?<date>\d{2}-\d{2}-\d{2})'
+            r'.*?reference number is (?<ref>\d{12})',
+      ),
+      // "Rs. INR 1,94,682.00 is deducted from your account ending XX9463 and
+      //  added to FLYWIRE TXN RFX 161126FLYT09602 account on 16-NOV-2026."
+      _EmailTemplate(
+        'Account debit',
+        TransactionType.debit,
+        '$_amt is deducted from your account ending X*(?<acct>\\d{4}) '
+            r'and added to (?<payee>.+?) account on (?<date>\d{2}-[A-Za-z]{3}-\d{4})',
+        payeeIsNarration: true,
+      ),
+      // "Amount received: INR 30,358.00 Account: XX9463 Date: 02-NOV-2026
+      //  Reference Details: RD Closure through Net Banking - XXXXXXXXXX1633"
+      _EmailTemplate(
+        'Deposit',
+        TransactionType.credit,
+        r'Amount received: (?:Rs\.?|INR)\s*(?<amount>[\d,]+(?:\.\d+)?) '
+            r'Account: X*(?<acct>\d{4}) Date: (?<date>\d{2}-[A-Za-z]{3}-\d{4}) '
+            r'Reference Details: (?<payee>.+?)(?: Available Balance|$)',
+        payeeIsNarration: true,
+      ),
+      // "Rs. 269.00 has been debited from your HDFC Bank Credit Card ending
+      //  7471 towards FS *SUPERCELLSTORE on 27 Nov, 2026 at 17:24:30."
+      _EmailTemplate(
+        'Credit card',
+        TransactionType.debit,
+        '$_amt has been debited from your HDFC Bank Credit Card ending '
+            r'(?<acct>\d{4}) towards (?<payee>.+?) on '
+            r'(?<date>\d{1,2} [A-Za-z]{3},? \d{4}) at (?<time>\d{2}:\d{2}:\d{2})',
+      ),
+      // "A transaction reversal of Rs. 484.00 has been initiated to your HDFC
+      //  Bank Credit Card ending 7471 From Merchant: MYNTRA Date Time:
+      //  20 Aug, 2026 at 23:13:03"
+      _EmailTemplate(
+        'Credit card refund',
+        TransactionType.credit,
+        'reversal of $_amt has been initiated to your HDFC Bank Credit Card '
+            r'ending (?<acct>\d{4}) From Merchant: (?<payee>.+?) Date Time: '
+            r'(?<date>\d{1,2} [A-Za-z]{3},? \d{4}) at (?<time>\d{2}:\d{2}:\d{2})',
+        category: 'Refund',
+      ),
+      // "Rs.349.00 is debited from your HDFC Bank Debit Card ending 7531 at
+      //  GOOGLE PLAY on 07 Nov, 2026 at 02:25:13."
+      _EmailTemplate(
+        'Debit card',
+        TransactionType.debit,
+        '$_amt is debited from your HDFC Bank Debit Card ending (?<acct>\\d{4}) '
+            r'at (?<payee>.+?) on (?<date>\d{1,2} [A-Za-z]{3},? \d{4}) '
+            r'at (?<time>\d{2}:\d{2}:\d{2})',
+      ),
+      // Older card template: "Thank you for using HDFC Bank Debit Card ending
+      // with 7531 for Rs. 2399.00 at ANTHROPIC* CLAUDE SUB on 25-09-2026
+      // 09:03:23."
+      _EmailTemplate(
+        'Debit card',
+        TransactionType.debit,
+        r'Thank you for using HDFC Bank Debit Card ending with (?<acct>\d{4}) '
+            'for $_amt at (?<payee>.+?) on '
+            r'(?<date>\d{2}-\d{2}-\d{4}) (?<time>\d{2}:\d{2}:\d{2})',
+      ),
+    ],
+  };
+
+  static String? _upiRefIn(String body) => RegExp(
+        r'(?:UPI transaction reference (?:no\.?:?|number is)|UPI Reference No\.?:?)'
+        r'\s*(\d{12})',
+        caseSensitive: false,
+      ).firstMatch(body)?.group(1);
+
+  // ── Field readers ───────────────────────────────────────────────────────
+
+  static const Map<String, int> _months = {
+    'JAN': 1, 'FEB': 2, 'MAR': 3, 'APR': 4, 'MAY': 5, 'JUN': 6,
+    'JUL': 7, 'AUG': 8, 'SEP': 9, 'OCT': 10, 'NOV': 11, 'DEC': 12,
+  };
+
+  /// "23-11-26", "16-NOV-2026", "27 Nov, 2026", "25-09-2026" → that day.
+  static DateTime? _readDate(String raw) {
+    final parts = raw
+        .replaceAll(',', ' ')
+        .split(RegExp(r'[\s\-/]+'))
+        .where((p) => p.isNotEmpty)
+        .toList();
+    if (parts.length != 3) return null;
+    final day = int.tryParse(parts[0]);
+    final month =
+        int.tryParse(parts[1]) ?? _months[parts[1].toUpperCase()];
+    var year = int.tryParse(parts[2]);
+    if (day == null || month == null || year == null) return null;
+    if (year < 100) year += 2000;
+    if (month < 1 || month > 12 || day < 1 || day > 31) return null;
+    return DateTime(year, month, day);
+  }
+
+  /// When the money moved. A date and time from the alert win; a date alone
+  /// keeps the mailbox's clock time (the fingerprint rounds to the hour
+  /// anyway); with no readable date the arrival time stands. Emails can
+  /// arrive late, so the alert's own date beats the arrival date.
+  static DateTime _when(String? date, String? time, DateTime receivedAt) {
+    final day = date == null ? null : _readDate(date);
+    if (day == null) return receivedAt;
+    if (time != null) {
+      final t = time.split(':').map(int.parse).toList();
+      return DateTime(day.year, day.month, day.day, t[0], t[1], t[2]);
+    }
+    return DateTime(day.year, day.month, day.day, receivedAt.hour,
+        receivedAt.minute, receivedAt.second);
+  }
+
+  /// A narration field ("FLYWIRE TXN RFX 161126FLYT09602",
+  /// "RD Closure through Net Banking - XXXXXXXXXX1633") reduced to its name:
+  /// the leading words, up to a reference keyword, a digit-bearing token,
+  /// or a "through"/"-" clause.
+  static String? _narrationName(String raw) {
+    final m = RegExp(
+      r'^([A-Za-z][A-Za-z&.\x27 ]*?)'
+      r'(?:\s+(?:TXN|TRANSACTION|REF|RFX|RRN|UTR|ID|through)\b'
+      r'|\s+-\s|\s+\S*\d|$)',
+      caseSensitive: false,
+    ).firstMatch(raw.trim());
+    final name = m?.group(1)?.trim();
+    return (name == null || name.length < 2) ? null : name;
+  }
+
+  /// The payee name as the email gives it, made presentable: honorifics
+  /// dropped ("Mr RAMESH CHANDRA SH"), then the SMS parser's own cleaning
+  /// and title-casing so email and SMS rows for one payee read alike.
+  static String? _cleanPayee(String? raw) {
+    if (raw == null) return null;
+    final stripped = raw
+        .trim()
+        .replaceFirst(
+          RegExp(r'^(?:Mr|Mrs|Ms|Miss|Dr|Shri|Smt)\.?\s+', caseSensitive: false),
+          '',
+        )
+        .trim();
+    if (stripped.isEmpty) return null;
+    return SmsParserService.cleanMerchantName(stripped);
+  }
+
+  /// The local part of an unmasked VPA, the way the SMS reader shows one
+  /// ("ravi.patil59@okicici" → "Ravi Patil59"). Masked VPAs
+  /// ("******5209@upi") name nobody.
+  static String? _vpaName(String? vpa) {
+    if (vpa == null || vpa.contains('*')) return null;
+    final local = vpa.split('@').first.replaceAll(RegExp(r'[._]'), ' ').trim();
+    if (local.length < 2 || RegExp(r'^\d+$').hasMatch(local)) return null;
+    return SmsParserService.cleanMerchantName(local);
+  }
+}
+
+/// One registered email sentence for a bank.
+class _EmailTemplate {
+  /// Label for the parse-source line: "HDFC email · UPI debit".
+  final String rail;
+  final TransactionType type;
+  final RegExp pattern;
+
+  /// The payee group is a narration with reference tokens after the name.
+  final bool payeeIsNarration;
+
+  /// A category the shape itself settles (a card reversal is a refund).
+  final String? category;
+
+  _EmailTemplate(
+    this.rail,
+    this.type,
+    String pattern, {
+    this.payeeIsNarration = false,
+    this.category,
+  }) : pattern = RegExp(pattern, caseSensitive: false);
+
+  String? _group(RegExpMatch m, String name) =>
+      m.groupNames.contains(name) ? m.namedGroup(name) : null;
+
+  EmailAlertResult? build(
+    RegExpMatch m,
+    String body,
+    String sender,
+    String bank,
+    DateTime receivedAt,
+  ) {
+    final amount =
+        double.tryParse((_group(m, 'amount') ?? '').replaceAll(',', ''));
+    if (amount == null || amount <= 0) return null;
+
+    final rawPayee = _group(m, 'payee');
+    final named = payeeIsNarration
+        ? EmailAlertParser._cleanPayee(
+            rawPayee == null ? null : EmailAlertParser._narrationName(rawPayee))
+        : EmailAlertParser._cleanPayee(rawPayee);
+    // A UPI alert with no readable name still has the VPA; with a masked
+    // VPA too, it is the same nameless "UPI Transfer" the SMS reader uses.
+    final vpa = _group(m, 'vpa');
+    final payee = named ??
+        EmailAlertParser._vpaName(vpa) ??
+        (vpa != null ? SmsParserService.payeeUpiTransfer : null);
+    final payeeUnknown =
+        payee == null || payee == SmsParserService.payeeUpiTransfer;
+
+    final acct = _group(m, 'acct');
+    final category = this.category ??
+        (named == null ? null : SmsParserService.detectCategoryForName(rawPayee!));
+
+    return EmailAlertResult._(
+      TransactionModel(
+        amount: amount,
+        type: type,
+        sender: sender,
+        message: body,
+        detectedAt: EmailAlertParser._when(
+            _group(m, 'date'), _group(m, 'time'), receivedAt),
+        accountInfo: acct == null ? null : 'XX$acct',
+        merchantName: payee,
+        category: category,
+        isClassified: category != null,
+        parseSource: '$bank email · $rail',
+        reviewReasons: payeeUnknown ? ReviewReasons.payeeUnknown : null,
+      ),
+      _group(m, 'ref') ?? EmailAlertParser._upiRefIn(body),
+      null,
+    );
+  }
+}
