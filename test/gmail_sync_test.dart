@@ -332,5 +332,29 @@ void main() {
         reason: 'another card',
       );
     });
+
+    test('a transfer email naming no account of ours matches by amount and '
+        'minute', () async {
+      // The RTGS email names only the beneficiary's account.
+      final at = DateTime(2026, 11, 3, 11, 47, 48);
+      await db.insertTransaction(TransactionModel(
+        amount: 260000,
+        type: TransactionType.debit,
+        sender: 'AD-HDFCBK-S',
+        message: 'Rs.260000.00 debited from A/c **9463 on 03-11-26 RTGS',
+        detectedAt: at.add(const Duration(minutes: 2)),
+        accountInfo: 'XX9463',
+      ));
+      Future<bool> twin({DateTime? when, TransactionType? type}) =>
+          db.hasChannelTwin(
+            type: type ?? TransactionType.debit,
+            amount: 260000,
+            at: when ?? at,
+            incomingIsEmail: true,
+          );
+      expect(await twin(), isTrue);
+      expect(await twin(when: at.add(const Duration(hours: 2))), isFalse);
+      expect(await twin(type: TransactionType.credit), isFalse);
+    });
   });
 }
