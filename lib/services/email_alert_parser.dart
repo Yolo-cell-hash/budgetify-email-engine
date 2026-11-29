@@ -130,6 +130,11 @@ class EmailAlertParser {
   static bool isEmailSender(String sender) =>
       sender.startsWith(senderPrefix);
 
+  /// Every domain a known bank sends alerts from — what a mailbox search
+  /// for alerts is limited to (GmailSyncService).
+  static List<String> get searchDomains =>
+      [for (final bank in _banks) ...bank.domains];
+
   /// The bank an alert address belongs to: its domain is one of the bank's
   /// (or a subdomain of one) and its mailbox is one the bank sends alerts
   /// from. Null for everything else.

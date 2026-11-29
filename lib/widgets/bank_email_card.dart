@@ -1,0 +1,312 @@
+import 'package:flutter/material.dart';
+
+import '../l10n/l10n.dart';
+import '../providers/theme_provider.dart';
+import '../services/gmail_sync_service.dart';
+import 'app_dialog.dart';
+import 'app_toast.dart';
+import 'sheet_insets.dart';
+
+/// Settings → SMS: read bank alert emails from Gmail.
+///
+/// Three states — not connected (a pitch and Connect), connected (the
+/// mailbox, when it was last read, Read now and Disconnect) and needing
+/// Google again (Reconnect). Connecting always goes through
+/// [showGmailDisclosureSheet] first: Google's own screen says the app may
+/// "read your email", so the app says plainly beforehand what it actually
+/// reads and that nothing leaves the phone.
+class BankEmailCard extends StatefulWidget {
+  const BankEmailCard({super.key, this.service});
+
+  /// The sync service; the app-wide one unless a test passes its own.
+  final GmailSyncService? service;
+
+  @override
+  State<BankEmailCard> createState() => _BankEmailCardState();
+}
+
+class _BankEmailCardState extends State<BankEmailCard> {
+  GmailSyncService get _sync => widget.service ?? GmailSyncService.instance;
+
+  String? _account;
+  DateTime? _lastRead;
+  bool _needsReconnect = false;
+  bool _busy = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
+    final account = await GmailSyncService.connectedAccount();
+    final last = await GmailSyncService.lastSync();
+    if (!mounted) return;
+    setState(() {
+      _account = account;
+      _lastRead = last;
+    });
+  }
+
+  Future<void> _run(Future<GmailSyncResult> Function() action) async {
+    setState(() => _busy = true);
+    GmailSyncResult? result;
+    try {
+      result = await action();
+    } catch (_) {
+      // Cancelled at Google's screen, or Google refused the app.
+      if (mounted) {
+        showAppToast(context,
+            message: context.l10nRead.bankEmailConnectFailed,
+            type: AppToastType.error);
+      }
+    }
+    if (!mounted) return;
+    await _load();
+    if (!mounted) return;
+    setState(() {
+      _busy = false;
+      _needsReconnect = result?.problem == GmailSyncProblem.needsReconnect;
+    });
+    if (result == null) return;
+    final l10n = context.l10nRead;
+    switch (result.problem) {
+      case null:
+        showAppToast(context,
+            message: result.added > 0
+                ? l10n.bankEmailAdded(result.added)
+                : l10n.bankEmailNothingNew,
+            type: result.added > 0 ? AppToastType.success : AppToastType.info);
+      case GmailSyncProblem.network:
+        showAppToast(context,
+            message: l10n.bankEmailOffline, type: AppToastType.error);
+      case GmailSyncProblem.needsReconnect:
+      case GmailSyncProblem.notConnected:
+        break; // the card itself now says so
+    }
+  }
+
+  Future<void> _connect() async {
+    if (!await showGmailDisclosureSheet(context)) return;
+    if (!mounted) return;
+    await _run(_sync.connect);
+  }
+
+  Future<void> _disconnect() async {
+    final l10n = context.l10nRead;
+    final ok = await showAppDialog<bool>(
+      context,
+      builder: (ctx) => AppDialog(
+        icon: Icons.link_off_rounded,
+        title: l10n.gmailDisconnectTitle,
+        subtitle: l10n.gmailDisconnectBody,
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: Text(l10n.commonCancel),
+          ),
+          ElevatedButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: Text(l10n.bankEmailDisconnect),
+          ),
+        ],
+      ),
+    );
+    if (ok != true || !mounted) return;
+    setState(() => _busy = true);
+    await _sync.disconnect();
+    if (!mounted) return;
+    setState(() {
+      _busy = false;
+      _needsReconnect = false;
+    });
+    await _load();
+  }
+
+  String _lastReadLabel() {
+    final l10n = context.l10n;
+    final last = _lastRead;
+    if (last == null) return '';
+    final ago = DateTime.now().difference(last);
+    if (ago.inMinutes < 1) return l10n.bankEmailReadJustNow;
+    if (ago.inHours < 1) return l10n.bankEmailReadMinutesAgo(ago.inMinutes);
+    if (ago.inDays < 1) return l10n.bankEmailReadHoursAgo(ago.inHours);
+    return l10n.bankEmailReadDaysAgo(ago.inDays);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = AppColors.of(context);
+    final l10n = context.l10n;
+    final connected = _account != null;
+    final subtle = TextStyle(color: colors.textSecondary, fontSize: 13);
+
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 14, 16, 12),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Icon(Icons.mark_email_read_outlined, color: colors.brandAccent),
+              const SizedBox(width: 14),
+              Expanded(
+                child: Text(l10n.bankEmailTitle,
+                    style: TextStyle(
+                        fontSize: 16,
+                        fontWeight: FontWeight.w600,
+                        color: colors.text)),
+              ),
+              if (_busy)
+                const SizedBox(
+                  width: 18,
+                  height: 18,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          if (!connected) ...[
+            Text(l10n.bankEmailPitch, style: subtle),
+            const SizedBox(height: 4),
+            Text(l10n.bankEmailBanks, style: subtle),
+          ] else ...[
+            Text(
+              l10n.bankEmailConnectedAs(
+                  _account!.isEmpty ? 'Gmail' : _account!),
+              style: subtle,
+            ),
+            if (_lastRead != null) Text(_lastReadLabel(), style: subtle),
+            if (_needsReconnect) ...[
+              const SizedBox(height: 6),
+              Text(l10n.bankEmailReconnectNeeded,
+                  style: TextStyle(color: colors.warning, fontSize: 13)),
+            ],
+          ],
+          const SizedBox(height: 10),
+          Wrap(
+            spacing: 8,
+            runSpacing: 4,
+            children: [
+              if (!connected)
+                ElevatedButton.icon(
+                  key: const ValueKey('gmail-connect'),
+                  onPressed: _busy ? null : _connect,
+                  icon: const Icon(Icons.link_rounded, size: 18),
+                  label: Text(l10n.bankEmailConnect),
+                )
+              else ...[
+                if (_needsReconnect)
+                  ElevatedButton(
+                    key: const ValueKey('gmail-reconnect'),
+                    onPressed: _busy ? null : () => _run(_sync.connect),
+                    child: Text(l10n.bankEmailReconnect),
+                  )
+                else
+                  OutlinedButton(
+                    key: const ValueKey('gmail-read-now'),
+                    onPressed: _busy ? null : () => _run(_sync.sync),
+                    child: Text(l10n.bankEmailReadNow),
+                  ),
+                TextButton(
+                  key: const ValueKey('gmail-disconnect'),
+                  onPressed: _busy ? null : _disconnect,
+                  child: Text(l10n.bankEmailDisconnect,
+                      style: TextStyle(color: colors.textSecondary)),
+                ),
+              ],
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// The disclosure shown before Google's own consent screen: why the app
+/// wants Gmail, exactly what it reads, that nothing leaves the phone, and
+/// that Google's screen will word it more broadly. True to go on.
+Future<bool> showGmailDisclosureSheet(BuildContext context) async {
+  final go = await showModalBottomSheet<bool>(
+    context: context,
+    isScrollControlled: true,
+    useSafeArea: true,
+    backgroundColor: AppColors.of(context).surface,
+    shape: const RoundedRectangleBorder(
+      borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+    ),
+    builder: (_) => const _GmailDisclosureSheet(),
+  );
+  return go == true;
+}
+
+class _GmailDisclosureSheet extends StatelessWidget {
+  const _GmailDisclosureSheet();
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = AppColors.of(context);
+    final l10n = context.l10n;
+    Widget point(IconData icon, String text, {bool strong = false}) => Padding(
+          padding: const EdgeInsets.only(bottom: 10),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Icon(icon, size: 18, color: colors.brandAccent),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Text(text,
+                    style: TextStyle(
+                        fontSize: 14,
+                        height: 1.4,
+                        fontWeight: strong ? FontWeight.w600 : FontWeight.w400,
+                        color: strong ? colors.text : colors.textSecondary)),
+              ),
+            ],
+          ),
+        );
+    return Padding(
+      padding: EdgeInsets.only(
+        left: 20,
+        right: 20,
+        top: 18,
+        bottom: sheetBottomInset(context) + 20,
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(l10n.gmailDisclosureTitle,
+              style: TextStyle(
+                  fontSize: 18,
+                  fontWeight: FontWeight.w700,
+                  color: colors.text)),
+          const SizedBox(height: 12),
+          point(Icons.mail_outline_rounded, l10n.bankEmailPitch),
+          point(Icons.search_rounded, l10n.gmailDisclosureWhat),
+          point(Icons.lock_outline_rounded, l10n.gmailDisclosureNever,
+              strong: true),
+          point(Icons.info_outline_rounded, l10n.gmailDisclosureGoogle),
+          const SizedBox(height: 8),
+          SizedBox(
+            width: double.infinity,
+            height: 52,
+            child: ElevatedButton(
+              key: const ValueKey('gmail-disclosure-continue'),
+              onPressed: () => Navigator.pop(context, true),
+              child: Text(l10n.gmailDisclosureContinue),
+            ),
+          ),
+          Center(
+            child: TextButton(
+              onPressed: () => Navigator.pop(context, false),
+              child: Text(l10n.notNow,
+                  style: TextStyle(color: colors.textSecondary)),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
