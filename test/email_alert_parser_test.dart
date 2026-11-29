@@ -26,62 +26,73 @@ void main() {
   final samples = (fixture['samples'] as List).cast<Map<String, dynamic>>();
   final received = DateTime(2026, 11, 28, 9, 15);
 
-  group('every real HDFC alert in the corpus', () {
-    for (final s in samples) {
-      final expected = s['expected'] as Map<String, dynamic>;
-      for (final withFooter in [false, true]) {
-        final label = '${s['id']}${withFooter ? ' (footer left in)' : ''}';
-        test(label, () {
-          final result = EmailAlertParser.parseText(
-            from: s['from'] as String,
-            text: '${s['body']}${withFooter ? _footer : ''}',
-            receivedAt: received,
-          );
-          if (expected['kind'] == 'ignore') {
-            expect(result.transaction, isNull,
-                reason: expected['why'] as String);
-            return;
-          }
-          final t = result.transaction;
-          expect(t, isNotNull, reason: result.skipped);
-          expect(t!.type.name, expected['type']);
-          expect(t.amount, closeTo((expected['amount'] as num).toDouble(), 0.001));
-          expect(t.accountInfo, expected['account']);
-          expect(
-            t.merchantName?.toLowerCase(),
-            contains((expected['payee'] as String).toLowerCase()),
-          );
-          expect(t.merchantName, isNot('Bank Charges'));
-          final date = DateTime.parse(expected['date'] as String);
-          expect(
-            DateTime(t.detectedAt.year, t.detectedAt.month, t.detectedAt.day),
-            date,
-          );
-          if (expected['time'] != null) {
-            final hms = (expected['time'] as String).split(':').map(int.parse);
-            expect(
-              [t.detectedAt.hour, t.detectedAt.minute, t.detectedAt.second],
-              hms.toList(),
+  // Every real alert corpus, with the bank its rows must file under.
+  const corpora = [
+    ('hdfc_alerts.json', 'HDFC', 'HDFC Bank'),
+    ('au_alerts.json', 'AU', 'AU Small Finance Bank'),
+  ];
+  for (final (file, bankId, bankName) in corpora) {
+    group('every real alert in $file', () {
+      final corpus = ((jsonDecode(
+        File('test/fixtures/emails/$file').readAsStringSync(),
+      ) as Map<String, dynamic>)['samples'] as List)
+          .cast<Map<String, dynamic>>();
+      for (final s in corpus) {
+        final expected = s['expected'] as Map<String, dynamic>;
+        for (final withFooter in [false, true]) {
+          final label = '${s['id']}${withFooter ? ' (footer left in)' : ''}';
+          test(label, () {
+            final result = EmailAlertParser.parseText(
+              from: s['from'] as String,
+              text: '${s['body']}${withFooter ? _footer : ''}',
+              receivedAt: received,
             );
-          }
-          if (expected['ref'] != null) expect(result.upiRef, expected['ref']);
-          // Every template-read row is a clean parse: no review flags, a
-          // bank-email provenance line, and an EMAIL: sender that still
-          // files under HDFC Bank.
-          expect(t.reviewReasons, isNull);
-          expect(t.parseSource, startsWith('HDFC email · '));
-          expect(EmailAlertParser.isEmailSender(t.sender), isTrue);
-          expect(BankDirectory.forSender(t.sender).name, 'HDFC Bank');
-          // Only the alert paragraph is stored — never the footer.
-          expect(t.message, isNot(contains('Service charges')));
-        });
+            if (expected['kind'] == 'ignore') {
+              expect(result.transaction, isNull,
+                  reason: expected['why'] as String);
+              return;
+            }
+            final t = result.transaction;
+            expect(t, isNotNull, reason: result.skipped);
+            expect(t!.type.name, expected['type']);
+            expect(t.amount, closeTo((expected['amount'] as num).toDouble(), 0.001));
+            expect(t.accountInfo, expected['account']);
+            expect(
+              t.merchantName?.toLowerCase(),
+              contains((expected['payee'] as String).toLowerCase()),
+            );
+            expect(t.merchantName, isNot('Bank Charges'));
+            final date = DateTime.parse(expected['date'] as String);
+            expect(
+              DateTime(t.detectedAt.year, t.detectedAt.month, t.detectedAt.day),
+              date,
+            );
+            if (expected['time'] != null) {
+              final hms = (expected['time'] as String).split(':').map(int.parse);
+              expect(
+                [t.detectedAt.hour, t.detectedAt.minute, t.detectedAt.second],
+                hms.toList(),
+              );
+            }
+            if (expected['ref'] != null) expect(result.upiRef, expected['ref']);
+            // Every template-read row is a clean parse: no review flags, a
+            // bank-email provenance line, and an EMAIL: sender that still
+            // files under HDFC Bank.
+            expect(t.reviewReasons, isNull);
+            expect(t.parseSource, startsWith('$bankId email · '));
+            expect(EmailAlertParser.isEmailSender(t.sender), isTrue);
+            expect(BankDirectory.forSender(t.sender).name, bankName);
+            // Only the alert paragraph is stored — never the footer.
+            expect(t.message, isNot(contains('Service charges')));
+          });
+        }
       }
-    }
-  });
+    });
+  }
 
   group('other banks are refused until they have templates', () {
-    // docs/email-alert-formats.md: real AU emails and public samples from
-    // other banks, kept for the next templates. Until a bank is added, its
+    // docs/email-alert-formats.md: public samples from other banks, kept
+    // for the next templates. Until a bank is added, its
     // emails must produce nothing — and the look-alike marketing never.
     final others = (jsonDecode(
       File('test/fixtures/emails/other_banks.json').readAsStringSync(),
@@ -225,6 +236,88 @@ void main() {
   });
 
   group('sender trust', () {
+    String passFor(String domain) => _gmailPass
+        .replaceAll('hdfcbank.bank.in', domain);
+
+    test('trust is by domain: every AU alert mailbox is accepted', () {
+      for (final mailbox in [
+        'creditcard.alerts',
+        'creditcards.alert',
+        'aucreditcard.alerts',
+        'aucreditcards.alerts',
+        'creditcardsalerts',
+      ]) {
+        expect(
+          EmailAlertParser.isTrusted(
+              '$mailbox@aubank.in', passFor('aubank.in')),
+          isTrue,
+          reason: mailbox,
+        );
+      }
+      // RBI's .bank.in twin of the same bank.
+      expect(
+        EmailAlertParser.isTrusted(
+            'creditcard.alerts@au.bank.in', passFor('au.bank.in')),
+        isTrue,
+      );
+    });
+
+    test("a bank domain's non-alert mailboxes are refused", () {
+      // Statements, card applications, newsletters: same domain, not alerts.
+      for (final address in [
+        'estatements@aubank.in',
+        'creditcard@aubank.in',
+        'intimation@aubank.in',
+        'hdfcbank@hdfcbank.net',
+      ]) {
+        final domain = address.split('@').last;
+        expect(EmailAlertParser.isTrusted(address, passFor(domain)), isFalse,
+            reason: address);
+      }
+    });
+
+    test('look-alike domains are refused', () {
+      for (final address in [
+        'alerts@notaubank.in',
+        'alerts@aubank.in.example.com',
+        'alerts@hdfcbank-alerts.net',
+      ]) {
+        final domain = address.split('@').last;
+        expect(EmailAlertParser.isTrusted(address, passFor(domain)), isFalse,
+            reason: address);
+      }
+    });
+
+    test('a subdomain counts only with DMARC for that subdomain', () {
+      const address = 'alerts@mail.hdfcbank.net';
+      expect(EmailAlertParser.isTrusted(address, passFor('mail.hdfcbank.net')),
+          isTrue);
+      expect(EmailAlertParser.isTrusted(address, passFor('hdfcbank.net')),
+          isFalse);
+    });
+
+    test('AU never guesses: an unknown AU shape is skipped, not read', () {
+      final r = EmailAlertParser.parseText(
+        from: 'creditcard.alerts@aubank.in',
+        text: 'Dear Jay, Namaskar! Rs.500.00 has been debited from your AU '
+            'Bank Credit Card xx5461 towards SOMETHING NEW on 01-12-2026.',
+        receivedAt: received,
+      );
+      expect(r.transaction, isNull);
+      expect(r.skipped, 'no template');
+    });
+
+    test('email rows file under the bank whose domain sent them', () {
+      expect(
+        BankDirectory.forSender('EMAIL:creditcards.alert@aubank.in').name,
+        'AU Small Finance Bank',
+      );
+      expect(BankDirectory.forSender('EMAIL:alerts@hdfcbank.bank.in').name,
+          'HDFC Bank');
+      expect(EmailAlertParser.bankNameFor('EMAIL:estatements@aubank.in'),
+          isNull);
+    });
+
     test('Gmail-authenticated HDFC address is trusted', () {
       expect(
           EmailAlertParser.isTrusted('Alerts@HDFCBank.bank.in', _gmailPass),

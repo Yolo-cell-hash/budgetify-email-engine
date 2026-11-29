@@ -66,15 +66,17 @@ class EmailAlertResult {
 /// Fees") set off the bank-fee rule, so with it left in, five payees became
 /// "Bank Charges" and four transactions vanished. So this reader:
 ///
-/// 1. accepts only exact bank addresses that Gmail authenticated
+/// 1. accepts only a known bank's own domains, and only the mailboxes that
+///    bank sends alerts from, and only when Gmail authenticated them
 ///    ([isTrusted]) — an email From line can be forged; a DLT SMS header
 ///    cannot;
 /// 2. turns the HTML into text and keeps only the alert paragraph
 ///    ([alertText]);
 /// 3. drops the emails that move no money ([_ignoreRules]);
 /// 4. reads the bank's own email sentences ([_templates]);
-/// 5. falls back to [SmsParserService] only for an amount and direction when
-///    no template fits, with the payee left for the user to confirm.
+/// 5. for banks whose unknown shapes are worth a guess (HDFC), falls back to
+///    [SmsParserService] for an amount and direction when no template fits,
+///    with the payee left for the user to confirm.
 ///
 /// The templates live here, not in `BankTemplates`, on purpose: that pack is
 /// shared with SMS parsing and with the alias keys stored for SMS rows, and
@@ -85,36 +87,91 @@ class EmailAlertResult {
 /// them would lose its payee. Email rows are marked by [senderPrefix].
 class EmailAlertParser {
   /// Prefix on the stored sender of every email-sourced row:
-  /// "EMAIL:alerts@hdfcbank.bank.in". It still names the bank, so
-  /// `BankDirectory.forSender` files the row under HDFC Bank, and it tells
-  /// SMS-only code paths to leave the row alone.
+  /// "EMAIL:alerts@hdfcbank.bank.in". `BankDirectory.forSender` asks
+  /// [bankNameFor] which bank that is, and the prefix tells SMS-only code
+  /// paths to leave the row alone.
   static const String senderPrefix = 'EMAIL:';
 
-  /// Addresses whose alerts are read, mapped to the bank that sends them.
-  /// Exact matches only. HDFC moved from hdfcbank.net to hdfcbank.bank.in in
-  /// early 2026; mail from both is still in people's inboxes.
-  static const Map<String, String> trustedSenders = {
-    'alerts@hdfcbank.bank.in': 'HDFC',
-    'alerts@hdfcbank.net': 'HDFC',
-  };
+  /// The banks this reader knows, and how to recognise their alert mail.
+  ///
+  /// Trust is by DOMAIN, not by exact address: AU sent the same alerts from
+  /// five different mailboxes on aubank.in (creditcard.alerts@,
+  /// creditcards.alert@, aucreditcard.alerts@ …), and banks are moving to
+  /// RBI's .bank.in, so each bank lists its legacy and .bank.in domains.
+  /// Every one of these publishes DMARC p=reject (docs/email-alert-formats.md).
+  /// A domain alone is still too wide — banks also mail job adverts, lead
+  /// notices and statements from it — so each bank also says which mailboxes
+  /// carry alerts. Add a bank only with real emails and templates for it.
+  static final List<_EmailBank> _banks = [
+    _EmailBank(
+      id: 'HDFC',
+      name: 'HDFC Bank',
+      // Moved from hdfcbank.net to hdfcbank.bank.in in early 2026; mail
+      // from both is still in people's inboxes.
+      domains: ['hdfcbank.bank.in', 'hdfcbank.net'],
+      alertMailbox: RegExp(r'^alerts$'),
+      // 1,319 real alerts showed HDFC's unknown shapes are still bank alerts
+      // the SMS parser reads amount and direction from.
+      smsFallback: true,
+    ),
+    _EmailBank(
+      id: 'AU',
+      name: 'AU Small Finance Bank',
+      domains: ['aubank.in', 'au.bank.in'],
+      // Every alert mailbox seen has "alert" in it; estatements@,
+      // creditcard@ (applications, KYC) and intimation@ do not.
+      alertMailbox: RegExp(r'alert'),
+      // Only two shapes have been seen; an unknown one is skipped, not
+      // guessed at.
+      smsFallback: false,
+    ),
+  ];
 
   static bool isEmailSender(String sender) =>
       sender.startsWith(senderPrefix);
 
+  /// The bank an alert address belongs to: its domain is one of the bank's
+  /// (or a subdomain of one) and its mailbox is one the bank sends alerts
+  /// from. Null for everything else.
+  static _EmailBank? _bankFor(String address) {
+    final at = address.lastIndexOf('@');
+    if (at <= 0) return null;
+    final mailbox = address.substring(0, at);
+    final domain = address.substring(at + 1);
+    for (final bank in _banks) {
+      final ownDomain = bank.domains
+          .any((d) => domain == d || domain.endsWith('.$d'));
+      if (ownDomain && bank.alertMailbox.hasMatch(mailbox)) return bank;
+    }
+    return null;
+  }
+
+  /// The bank's display name for a stored email sender
+  /// ("EMAIL:creditcards.alert@aubank.in" → "AU Small Finance Bank"), in the
+  /// same spelling `BankDirectory` uses, so email rows file under the same
+  /// bank as its SMS rows. Null when the sender is not an email this reader
+  /// trusts.
+  static String? bankNameFor(String sender) {
+    if (!isEmailSender(sender)) return null;
+    return _bankFor(sender.substring(senderPrefix.length).trim().toLowerCase())
+        ?.name;
+  }
+
   /// Whether an email really came from a bank this reader knows.
   ///
-  /// The address must be one of [trustedSenders], and Gmail must have
-  /// checked it: [authenticationResults] has to be Gmail's own header
-  /// ("mx.google.com; …") saying `dmarc=pass` for the From domain. HDFC
-  /// publishes a DMARC policy of p=REJECT, so mail that only pretends to be
-  /// from hdfcbank.bank.in fails that check and never gets this far.
+  /// The address must be an alert mailbox on a known bank's domain
+  /// ([_banks]), and Gmail must have checked it: [authenticationResults] has
+  /// to be Gmail's own header ("mx.google.com; …") saying `dmarc=pass` for
+  /// the From domain. Every bank listed publishes DMARC p=reject, so mail
+  /// that only pretends to be from one fails that check and never gets this
+  /// far.
   ///
   /// Only Gmail's header counts. A sender can put any Authentication-Results
   /// line of its own into a message; the mail reader must pass the one Gmail
   /// added, and this refuses anything not stamped by mx.google.com.
   static bool isTrusted(String from, String? authenticationResults) {
     final address = from.trim().toLowerCase();
-    if (!trustedSenders.containsKey(address)) return false;
+    if (_bankFor(address) == null) return false;
     final results = authenticationResults?.trim();
     if (results == null ||
         !results.toLowerCase().startsWith('mx.google.com')) {
@@ -149,7 +206,7 @@ class EmailAlertParser {
     required DateTime receivedAt,
   }) {
     final address = from.trim().toLowerCase();
-    final bank = trustedSenders[address];
+    final bank = _bankFor(address);
     if (bank == null) return const EmailAlertResult.skip('untrusted sender');
 
     final body = alertText(text);
@@ -160,12 +217,16 @@ class EmailAlertParser {
     }
 
     final sender = '$senderPrefix$address';
-    for (final template in _templates[bank] ?? const <_EmailTemplate>[]) {
+    for (final template in _templates[bank.id] ?? const <_EmailTemplate>[]) {
       final match = template.pattern.firstMatch(body);
       if (match == null) continue;
-      final built = template.build(match, body, sender, bank, receivedAt);
+      final skip = template.skipReason;
+      if (skip != null) return EmailAlertResult.skip(skip);
+      final built = template.build(match, body, sender, bank.id, receivedAt);
       if (built != null) return built;
     }
+
+    if (!bank.smsFallback) return const EmailAlertResult.skip('no template');
 
     // No template fits — a format this reader hasn't seen. The SMS parser
     // still reads amount and direction well on email text (14 of 15 in the
@@ -187,7 +248,7 @@ class EmailAlertParser {
         accountInfo: fallback.accountInfo,
         category: null,
         isClassified: false,
-        parseSource: '$bank email · no template',
+        parseSource: '${bank.id} email · no template',
         reviewReasons: reasons.join(','),
       ),
       _upiRefIn(body),
@@ -421,6 +482,28 @@ class EmailAlertParser {
             r'(?<date>\d{2}-\d{2}-\d{4}) (?<time>\d{2}:\d{2}:\d{2})',
       ),
     ],
+    // AU Small Finance Bank credit card; real emails in
+    // test/fixtures/emails/au_alerts.json.
+    'AU': [
+      // "INR 1,001.00 were spent on your AU Bank Credit Card xx5461 at
+      //  IXIGOTRAIN on 29-10-2026 at 08:11:33 am." — a 12-hour clock.
+      _EmailTemplate(
+        'Credit card',
+        TransactionType.debit,
+        '$_amt were spent on your AU Bank Credit Card xx(?<acct>\\d{4}) '
+            r'at (?<payee>.+?) on (?<date>\d{2}-\d{2}-\d{4}) '
+            r'at (?<time>\d{1,2}:\d{2}:\d{2}\s*[ap]\.?m\.?)',
+      ),
+      // "Payment of Rs.163.00 was credited to your Card xx5461 on
+      //  26/11/2026." — the user paying their own card bill. Not income:
+      // the spends were counted as they happened and the money left an
+      // account the user owns. The SMS parser drops the Indian
+      // equivalent, so this does too.
+      _EmailTemplate.skip(
+        'card bill payment',
+        r'Payment of (?:Rs\.?|INR)\s*[\d,]+(?:\.\d+)? was credited to your Card',
+      ),
+    ],
   };
 
   static String? _upiRefIn(String body) => RegExp(
@@ -462,8 +545,18 @@ class EmailAlertParser {
     final day = date == null ? null : _readDate(date);
     if (day == null) return receivedAt;
     if (time != null) {
-      final t = time.split(':').map(int.parse).toList();
-      return DateTime(day.year, day.month, day.day, t[0], t[1], t[2]);
+      // "17:24:30", or a 12-hour "08:11:33 am" / "02:42:33 pm".
+      final m = RegExp(r'(\d{1,2}):(\d{2}):(\d{2})\s*([ap])?',
+              caseSensitive: false)
+          .firstMatch(time);
+      if (m != null) {
+        var hour = int.parse(m.group(1)!);
+        final half = m.group(4)?.toLowerCase();
+        if (half == 'p' && hour < 12) hour += 12;
+        if (half == 'a' && hour == 12) hour = 0;
+        return DateTime(day.year, day.month, day.day, hour,
+            int.parse(m.group(2)!), int.parse(m.group(3)!));
+      }
     }
     return DateTime(day.year, day.month, day.day, receivedAt.hour,
         receivedAt.minute, receivedAt.second);
@@ -524,13 +617,27 @@ class _EmailTemplate {
   /// A category the shape itself settles (a card reversal is a refund).
   final String? category;
 
+  /// Set when this shape is recognised only to be skipped (a card-bill
+  /// payment): matching it ends the read with this reason.
+  final String? skipReason;
+
   _EmailTemplate(
     this.rail,
     this.type,
     String pattern, {
     this.payeeIsNarration = false,
     this.category,
-  }) : pattern = RegExp(pattern, caseSensitive: false);
+  })  : pattern = RegExp(pattern, caseSensitive: false),
+        skipReason = null;
+
+  /// A shape that is a bank alert but not a transaction to record.
+  _EmailTemplate.skip(String reason, String pattern)
+      : rail = reason,
+        type = TransactionType.credit,
+        pattern = RegExp(pattern, caseSensitive: false),
+        payeeIsNarration = false,
+        category = null,
+        skipReason = reason;
 
   String? _group(RegExpMatch m, String name) =>
       m.groupNames.contains(name) ? m.namedGroup(name) : null;
@@ -583,4 +690,32 @@ class _EmailTemplate {
       null,
     );
   }
+}
+
+/// A bank this reader knows: where its alerts come from and how far to trust
+/// a shape it has no template for.
+class _EmailBank {
+  /// Template-pack key and parse-source label: "HDFC", "AU".
+  final String id;
+
+  /// Display name, spelled as `BankDirectory` spells it.
+  final String name;
+
+  /// Domains the bank mails from, legacy and .bank.in. Subdomains count.
+  final List<String> domains;
+
+  /// Which mailboxes on those domains send transaction alerts.
+  final RegExp alertMailbox;
+
+  /// Whether an alert matching no template may still be read by the SMS
+  /// parser for amount and direction.
+  final bool smsFallback;
+
+  const _EmailBank({
+    required this.id,
+    required this.name,
+    required this.domains,
+    required this.alertMailbox,
+    required this.smsFallback,
+  });
 }
