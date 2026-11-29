@@ -74,9 +74,12 @@ class EmailAlertResult {
 ///    ([alertText]);
 /// 3. drops the emails that move no money ([_ignoreRules]);
 /// 4. reads the bank's own email sentences ([_templates]);
-/// 5. for banks whose unknown shapes are worth a guess (HDFC), falls back to
-///    [SmsParserService] for an amount and direction when no template fits,
-///    with the payee left for the user to confirm.
+/// 5. skips any email no template fits. Until 2026-11-29 HDFC's unknown
+///    shapes went to [SmsParserService] for amount and direction; on the
+///    first real sync that read "Your RTGS transfer has been completed…
+///    Credited to beneficiary A/c" — money SENT — as ₹2.6 lakh of income.
+///    A missed email is a gap (payments over ₹500 still arrive by SMS); a
+///    wrong one is a lie. A new shape gets a template, never a guess.
 ///
 /// The templates live here, not in `BankTemplates`, on purpose: that pack is
 /// shared with SMS parsing and with the alias keys stored for SMS rows, and
@@ -110,9 +113,6 @@ class EmailAlertParser {
       // from both is still in people's inboxes.
       domains: ['hdfcbank.bank.in', 'hdfcbank.net'],
       alertMailbox: RegExp(r'^alerts$'),
-      // 1,319 real alerts showed HDFC's unknown shapes are still bank alerts
-      // the SMS parser reads amount and direction from.
-      smsFallback: true,
     ),
     _EmailBank(
       id: 'AU',
@@ -121,9 +121,6 @@ class EmailAlertParser {
       // Every alert mailbox seen has "alert" in it; estatements@,
       // creditcard@ (applications, KYC) and intimation@ do not.
       alertMailbox: RegExp(r'alert'),
-      // Only two shapes have been seen; an unknown one is skipped, not
-      // guessed at.
-      smsFallback: false,
     ),
   ];
 
@@ -231,34 +228,7 @@ class EmailAlertParser {
       if (built != null) return built;
     }
 
-    if (!bank.smsFallback) return const EmailAlertResult.skip('no template');
-
-    // No template fits — a format this reader hasn't seen. The SMS parser
-    // still reads amount and direction well on email text (14 of 15 in the
-    // corpus), but not the payee, so the payee is dropped and the row goes
-    // to the review queue instead of carrying a guessed name.
-    final fallback = SmsParserService.parseTransaction(sender, body, receivedAt);
-    if (fallback == null) return const EmailAlertResult.skip('not a transaction');
-    final reasons = {
-      ...?fallback.reviewReasons?.split(','),
-      ReviewReasons.payeeUnknown,
-    }..remove('');
-    return EmailAlertResult._(
-      TransactionModel(
-        amount: fallback.amount,
-        type: fallback.type,
-        sender: sender,
-        message: body,
-        detectedAt: receivedAt,
-        accountInfo: fallback.accountInfo,
-        category: null,
-        isClassified: false,
-        parseSource: '${bank.id} email · no template',
-        reviewReasons: reasons.join(','),
-      ),
-      _upiRefIn(body),
-      null,
-    );
+    return const EmailAlertResult.skip('no template');
   }
 
   // ── HTML → text ─────────────────────────────────────────────────────────
@@ -428,6 +398,21 @@ class EmailAlertParser {
             r'by VPA (?<vpa>\S+)(?: (?<payee>.+?))? on (?<date>\d{2}-\d{2}-\d{2})'
             r'.*?reference number is (?<ref>\d{12})',
       ),
+      // "Your RTGS transfer has been completed successfully. … Transaction
+      //  Details: Amount: INR 2,60,000.00 Credited to beneficiary A/c ending:
+      //  XX7848 Date & Time: 03-11-2026 at 11:47:48 Reference Number: …"
+      // Money the user SENT: "Credited" is the beneficiary's side. The
+      // account named is theirs, not the user's, so no account is filed.
+      _EmailTemplate(
+        'Outgoing transfer',
+        TransactionType.debit,
+        r'Your (?<rail>RTGS|NEFT|IMPS) transfer has been completed successfully'
+            r'.*?Amount: (?:Rs\.?|INR)\s*(?<amount>[\d,]+(?:\.\d+)?) '
+            r'Credited to beneficiary A/c ending: X*(?<benef>\d{4}) '
+            r'Date & Time: (?<date>\d{2}-\d{2}-\d{4}) at (?<time>\d{2}:\d{2}:\d{2})',
+        payeeFrom: (m) => '${m.namedGroup('rail')!.toUpperCase()} to A/c '
+            'XX${m.namedGroup('benef')}',
+      ),
       // "Rs. INR 1,94,682.00 is deducted from your account ending XX9463 and
       //  added to FLYWIRE TXN RFX 161126FLYT09602 account on 16-NOV-2026."
       _EmailTemplate(
@@ -572,12 +557,28 @@ class EmailAlertParser {
   /// the leading words, up to a reference keyword, a digit-bearing token,
   /// or a "through"/"-" clause.
   static String? _narrationName(String raw) {
+    var text = raw.trim();
+    // "NEFT Cr-ICIC0099999-ACME MANUFACTURING CO LTD-JAY RAJESH KEER-…":
+    // the remitter is the segment after the IFSC (as in the SMS template).
+    final neft = RegExp(r'^(?:NEFT|RTGS|IMPS)\s*Cr-[A-Za-z0-9]+-([^-]+)-',
+            caseSensitive: false)
+        .firstMatch(text);
+    if (neft != null) {
+      final name = neft.group(1)!.trim();
+      if (name.length >= 2) return name;
+    }
+    // "XXXXXXXXXX4725- RD Installment-Nov 2026": a masked account number
+    // first, then the name.
+    text = text.replaceFirst(RegExp(r'^X*\d+\s*-?\s*'), '');
+    // "PE - ONLINE DISBURSEMENT - PE31102673509": a short code, then the
+    // name.
+    text = text.replaceFirst(RegExp(r'^[A-Z]{1,4}\s+-\s+(?=[A-Za-z])'), '');
     final m = RegExp(
       r'^([A-Za-z][A-Za-z&.\x27 ]*?)'
       r'(?:\s+(?:TXN|TRANSACTION|REF|RFX|RRN|UTR|ID|through)\b'
-      r'|\s+-\s|\s+\S*\d|$)',
+      r'|\s*-|\s+\S*\d|$)',
       caseSensitive: false,
-    ).firstMatch(raw.trim());
+    ).firstMatch(text);
     final name = m?.group(1)?.trim();
     return (name == null || name.length < 2) ? null : name;
   }
@@ -593,6 +594,8 @@ class EmailAlertParser {
           RegExp(r'^(?:Mr|Mrs|Ms|Miss|Dr|Shri|Smt)\.?\s+', caseSensitive: false),
           '',
         )
+        // A merchant's terminal or order number: "PGS* PGSHARP #80983952".
+        .replaceFirst(RegExp(r'\s*#\d+$'), '')
         .trim();
     if (stripped.isEmpty) return null;
     return SmsParserService.cleanMerchantName(stripped);
@@ -626,12 +629,17 @@ class _EmailTemplate {
   /// payment): matching it ends the read with this reason.
   final String? skipReason;
 
+  /// Builds the payee from the match when no single group holds a name
+  /// ("RTGS to A/c XX7848").
+  final String Function(RegExpMatch m)? payeeFrom;
+
   _EmailTemplate(
     this.rail,
     this.type,
     String pattern, {
     this.payeeIsNarration = false,
     this.category,
+    this.payeeFrom,
   })  : pattern = RegExp(pattern, caseSensitive: false),
         skipReason = null;
 
@@ -642,6 +650,7 @@ class _EmailTemplate {
         pattern = RegExp(pattern, caseSensitive: false),
         payeeIsNarration = false,
         category = null,
+        payeeFrom = null,
         skipReason = reason;
 
   String? _group(RegExpMatch m, String name) =>
@@ -659,10 +668,19 @@ class _EmailTemplate {
     if (amount == null || amount <= 0) return null;
 
     final rawPayee = _group(m, 'payee');
-    final named = payeeIsNarration
-        ? EmailAlertParser._cleanPayee(
-            rawPayee == null ? null : EmailAlertParser._narrationName(rawPayee))
-        : EmailAlertParser._cleanPayee(rawPayee);
+    final String? named;
+    if (payeeFrom != null) {
+      named = payeeFrom!(m);
+    } else if (payeeIsNarration) {
+      named = EmailAlertParser._cleanPayee(
+          rawPayee == null ? null : EmailAlertParser._narrationName(rawPayee));
+    } else if (rawPayee != null && rawPayee.contains('@')) {
+      // HDFC puts the VPA in the name slot when the payee has no name on
+      // file: "towards VPA jaykeer6-1@okaxis (jaykeer6-1@okaxis)".
+      named = EmailAlertParser._vpaName(rawPayee.trim());
+    } else {
+      named = EmailAlertParser._cleanPayee(rawPayee);
+    }
     // A UPI alert with no readable name still has the VPA; with a masked
     // VPA too, it is the same nameless "UPI Transfer" the SMS reader uses.
     final vpa = _group(m, 'vpa');
@@ -673,8 +691,11 @@ class _EmailTemplate {
         payee == null || payee == SmsParserService.payeeUpiTransfer;
 
     final acct = _group(m, 'acct');
+    // A built payee ("RTGS to A/c XX7848") names no merchant to read.
     final category = this.category ??
-        (named == null ? null : SmsParserService.detectCategoryForName(rawPayee!));
+        ((named == null || rawPayee == null)
+            ? null
+            : SmsParserService.detectCategoryForName(rawPayee));
 
     return EmailAlertResult._(
       TransactionModel(
@@ -697,8 +718,7 @@ class _EmailTemplate {
   }
 }
 
-/// A bank this reader knows: where its alerts come from and how far to trust
-/// a shape it has no template for.
+/// A bank this reader knows: where its alerts come from.
 class _EmailBank {
   /// Template-pack key and parse-source label: "HDFC", "AU".
   final String id;
@@ -712,15 +732,10 @@ class _EmailBank {
   /// Which mailboxes on those domains send transaction alerts.
   final RegExp alertMailbox;
 
-  /// Whether an alert matching no template may still be read by the SMS
-  /// parser for amount and direction.
-  final bool smsFallback;
-
   const _EmailBank({
     required this.id,
     required this.name,
     required this.domains,
     required this.alertMailbox,
-    required this.smsFallback,
   });
 }

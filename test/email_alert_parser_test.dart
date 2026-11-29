@@ -173,8 +173,9 @@ void main() {
       expect(r.transaction!.reviewReasons, ReviewReasons.payeeUnknown);
     });
 
-    test('an unknown shape keeps amount and direction, payee left to review',
-        () {
+    test('an unknown HDFC shape is skipped, not guessed', () {
+      // The SMS fallback this replaced read an outgoing RTGS confirmation
+      // ("Credited to beneficiary A/c") as ₹2.6 lakh of income.
       final r = EmailAlertParser.parseText(
         from: 'alerts@hdfcbank.bank.in',
         text: 'Dear Customer, Rs.450.00 has been debited from your HDFC Bank '
@@ -182,12 +183,50 @@ void main() {
             'regards, HDFC Bank',
         receivedAt: received,
       );
-      final t = r.transaction!;
-      expect(t.amount, 450);
+      expect(r.transaction, isNull);
+      expect(r.skipped, 'no template');
+    });
+
+    test('an outgoing transfer is money sent, filed under no account', () {
+      final t = read('rtgs_sent_260000');
       expect(t.type, TransactionType.debit);
-      expect(t.merchantName, isNull);
-      expect(t.reviewReasons, contains(ReviewReasons.payeeUnknown));
-      expect(t.parseSource, 'HDFC email · no template');
+      expect(t.merchantName, 'RTGS to A/c XX7848');
+      // XX7848 is the beneficiary's account, not the user's.
+      expect(t.accountInfo, isNull);
+      expect(t.reviewReasons, isNull);
+      expect(t.parseSource, 'HDFC email · Outgoing transfer');
+    });
+
+    test('NEFT, RD and PE narrations give the name, not the rail', () {
+      expect(read('neft_credit_salary').merchantName,
+          isNot(anyOf('Neft', 'NEFT')));
+      expect(read('rd_instalment_6000').merchantName?.toLowerCase(),
+          'rd installment');
+      expect(read('pe_deposit').merchantName?.toLowerCase(),
+          'online disbursement');
+    });
+
+    test('a VPA in the name slot reads as the VPA name', () {
+      final r = EmailAlertParser.parseText(
+        from: 'alerts@hdfcbank.bank.in',
+        text: 'Dear Customer, Rs.500.00 is debited from your account ending '
+            '9463 towards VPA ravi.patil59@okaxis (ravi.patil59@okaxis) on '
+            '01-12-26. UPI transaction reference no.: 133300000003.',
+        receivedAt: received,
+      );
+      expect(r.transaction!.merchantName, 'Ravi Patil59');
+    });
+
+    test("a merchant's order number is dropped from the name", () {
+      final r = EmailAlertParser.parseText(
+        from: 'alerts@hdfcbank.bank.in',
+        text: 'Dear Customer, Rs. 99.00 has been debited from your HDFC Bank '
+            'Credit Card ending 7471 towards PGS* PGSHARP #80983952 on 02 '
+            'Nov, 2026 at 10:11:12.',
+        receivedAt: received,
+      );
+      expect(r.transaction!.merchantName, isNot(contains('#')));
+      expect(r.transaction!.merchantName, isNot(contains('8098')));
     });
   });
 
