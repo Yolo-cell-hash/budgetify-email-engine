@@ -22,8 +22,9 @@ class _FakeSync extends GmailSyncService {
   Completer<void>? gate;
 
   @override
-  Future<GmailSyncResult> connect() async {
+  Future<GmailSyncResult> connect({VoidCallback? onAuthorized}) async {
     connects++;
+    onAuthorized?.call();
     await gate?.future;
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString('gmail_sync_account', 'me@gmail.com');

@@ -124,8 +124,10 @@ class GmailSyncService {
 
   /// Ask for Gmail access (Google's account picker and consent screen),
   /// remember the mailbox, and run the first sync. Throws when the person
-  /// cancels or Google refuses — the caller says so.
-  Future<GmailSyncResult> connect() async {
+  /// cancels or Google refuses — the caller says so. [onAuthorized] runs
+  /// once Google's screens are gone and the first read begins, for a caller
+  /// with no card of its own to show progress on (Home's HDFC note).
+  Future<GmailSyncResult> connect({VoidCallback? onAuthorized}) async {
     final token = await _auth.interactiveToken();
     final client = _http();
     try {
@@ -137,6 +139,7 @@ class GmailSyncService {
     } finally {
       client.close();
     }
+    onAuthorized?.call();
     return sync();
   }
 

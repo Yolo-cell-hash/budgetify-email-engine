@@ -83,23 +83,8 @@ class _BankEmailCardState extends State<BankEmailCard> {
       _needsReconnect = result?.problem == GmailSyncProblem.needsReconnect;
     });
     if (result == null) return;
-    final l10n = context.l10nRead;
-    switch (result.problem) {
-      case null:
-        showAppToast(context,
-            message: result.added > 0
-                ? l10n.bankEmailAdded(result.added)
-                : result.alreadyFromSms > 0
-                    ? l10n.bankEmailAlreadyFromSms(result.alreadyFromSms)
-                    : l10n.bankEmailNothingNew,
-            type: result.added > 0 ? AppToastType.success : AppToastType.info);
-      case GmailSyncProblem.network:
-        showAppToast(context,
-            message: l10n.bankEmailOffline, type: AppToastType.error);
-      case GmailSyncProblem.needsReconnect:
-      case GmailSyncProblem.notConnected:
-        break; // the card itself now says so
-    }
+    // Reconnect and not-connected need no toast: the card itself now says so.
+    showGmailResultToast(context, result);
   }
 
   Future<void> _connect() async {
@@ -243,6 +228,61 @@ class _BankEmailCardState extends State<BankEmailCard> {
       ),
     );
   }
+}
+
+/// The toast after a read: what it found, or that the phone is offline.
+/// Silent when Google needs the person again or nothing is connected — the
+/// Settings card shows those itself, and Home's HDFC note never meets them
+/// (it has just connected).
+void showGmailResultToast(BuildContext context, GmailSyncResult result) {
+  final l10n = context.l10nRead;
+  switch (result.problem) {
+    case null:
+      showAppToast(context,
+          message: result.added > 0
+              ? l10n.bankEmailAdded(result.added)
+              : result.alreadyFromSms > 0
+                  ? l10n.bankEmailAlreadyFromSms(result.alreadyFromSms)
+                  : l10n.bankEmailNothingNew,
+          type: result.added > 0 ? AppToastType.success : AppToastType.info);
+    case GmailSyncProblem.network:
+      showAppToast(context,
+          message: l10n.bankEmailOffline, type: AppToastType.error);
+    case GmailSyncProblem.needsReconnect:
+    case GmailSyncProblem.notConnected:
+      break;
+  }
+}
+
+/// Connect Gmail from somewhere other than the Settings card (Home's HDFC
+/// note): the same disclosure first, then Google's screens, then toasts in
+/// place of the card's own progress line — one when the first read starts
+/// (it can take a minute), one with what it found. Rows land on Home
+/// through notifyAppDataChanged, like any read.
+Future<void> connectGmailWithToasts(BuildContext context,
+    {GmailSyncService? service}) async {
+  final sync = service ?? GmailSyncService.instance;
+  if (!await showGmailDisclosureSheet(context)) return;
+  if (!context.mounted) return;
+  final GmailSyncResult result;
+  try {
+    result = await sync.connect(onAuthorized: () {
+      if (!context.mounted) return;
+      showAppToast(context,
+          message: context.l10nRead
+              .bankEmailReadingFirst(GmailSyncService.initialLookback.inDays),
+          type: AppToastType.info);
+    });
+  } catch (_) {
+    // Cancelled at Google's screen, or Google refused the app.
+    if (context.mounted) {
+      showAppToast(context,
+          message: context.l10nRead.bankEmailConnectFailed,
+          type: AppToastType.error);
+    }
+    return;
+  }
+  if (context.mounted) showGmailResultToast(context, result);
 }
 
 /// The disclosure shown before Google's own consent screen: why the app
