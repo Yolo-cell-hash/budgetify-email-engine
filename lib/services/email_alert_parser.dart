@@ -358,7 +358,12 @@ class EmailAlertParser {
   static const String _amt = r'(?:Rs\.?|INR)\s*(?:INR\s*)?(?<amount>[\d,]+(?:\.\d+)?)';
 
   /// Per-bank email templates, tried in order on the one-line alert text.
-  /// Each comes from a real email in test/fixtures/emails/hdfc_alerts.json.
+  /// Each comes from a real email in test/fixtures/emails/hdfc_alerts.json,
+  /// except those marked PUBLIC: HDFC shapes the developer's mailbox has
+  /// never received, taken from github.com/akhilnarang/bank-email-parser
+  /// (MIT; its samples are anonymised real alerts) and pinned by
+  /// hdfc_public_alerts.json. A real email of each should replace its
+  /// sample when one turns up.
   /// Named groups: amount, acct, payee, vpa, date, time, ref.
   static final Map<String, List<_EmailTemplate>> _templates = {
     'HDFC': [
@@ -406,20 +411,100 @@ class EmailAlertParser {
             r'by VPA (?<vpa>\S+)(?: (?<payee>.+?))? on (?<date>\d{2}-\d{2}-\d{2})'
             r'.*?reference number is (?<ref>\d{12})',
       ),
-      // "Your RTGS transfer has been completed successfully. … Transaction
-      //  Details: Amount: INR 2,60,000.00 Credited to beneficiary A/c ending:
-      //  XX7848 Date & Time: 03-11-2026 at 11:47:48 Reference Number: …"
-      // Money the user SENT: "Credited" is the beneficiary's side. The
-      // account named is theirs, not the user's, so no account is filed.
+      // PUBLIC. UPI paid from a RuPay credit card:
+      // "Rs.500.00 has been debited from your HDFC Bank RuPay Credit Card
+      //  XX1234 to merchant@upi Sample Store on 15-01-26." and, with no name
+      // on file, "… Credit Card ending 1234 to VPA merchant@upi on 15-01-26."
       _EmailTemplate(
-        'Outgoing transfer',
+        'RuPay card UPI',
         TransactionType.debit,
-        r'Your (?<rail>RTGS|NEFT|IMPS) transfer has been completed successfully'
-            r'.*?Amount: (?:Rs\.?|INR)\s*(?<amount>[\d,]+(?:\.\d+)?) '
-            r'Credited to beneficiary A/c ending: X*(?<benef>\d{4}) '
-            r'Date & Time: (?<date>\d{2}-\d{2}-\d{4}) at (?<time>\d{2}:\d{2}:\d{2})',
-        payeeFrom: (m) => '${m.namedGroup('rail')!.toUpperCase()} to A/c '
-            'XX${m.namedGroup('benef')}',
+        '$_amt has been debited from your HDFC Bank RuPay Credit Card '
+            r'(?:ending )?X*(?<acct>\d{4}) to (?:VPA )?(?<vpa>[^\s@]+@\S+)'
+            r'(?: (?<payee>.+?))? on (?<date>\d{2}-\d{2}-\d{2,4})',
+      ),
+      // PUBLIC. "INR 10,000.00 has been debited from your account ending
+      //  xxxxxxxxxx1234 on 15-01-26 and credited to the account ending
+      //  xxxxxxxxxx5678 via IMPS." The second account is the payee's.
+      _EmailTemplate(
+        'IMPS',
+        TransactionType.debit,
+        '$_amt has been debited from your account ending X*(?<acct>\\d{4}) '
+            r'on (?<date>\d{2}-\d{2}-\d{2,4}) and credited to the account '
+            r'ending X*(?<benef>\d{4}) via IMPS',
+        payeeFrom: (m) => 'IMPS to A/c XX${m.namedGroup('benef')}',
+      ),
+      // PUBLIC. Net-banking payments to a saved payee, with and without the
+      // rail named: "Rs. 1234.56 has been deducted from your HDFC Bank
+      // account ending in XX0000 for a transfer to payee Sample Payee via
+      // NEFT using HDFC Bank Online Banking." / "… from your Account No.
+      // ending in XX0000 for a Transfer to payee Sample Payee via HDFC Bank
+      // Online Banking."
+      _EmailTemplate(
+        'Transfer',
+        TransactionType.debit,
+        '$_amt has been deducted from your (?:HDFC Bank account|Account No\\.?) '
+            r'ending in X*(?<acct>\d{4}) for a transfer to payee (?<payee>.+?) '
+            r'(?:via (?:NEFT|IMPS|RTGS) using|via) HDFC Bank',
+      ),
+      // "You have successfully initiated RTGS transaction of Rs. 260000 from
+      //  your HDFC Bank A/c XX9463 for a transfer to payee Jay BOI using HDFC
+      //  Bank Online Banking." The first of the two emails HDFC sends for a
+      // transfer, and the one recorded: it names the user's account and the
+      // payee.
+      _EmailTemplate(
+        'Transfer',
+        TransactionType.debit,
+        r'initiated (?:an? )?(?:RTGS|NEFT|IMPS) transaction of '
+            '$_amt from your HDFC Bank A/c X*(?<acct>\\d{4}) '
+            r'for a transfer to payee (?<payee>.+?) using',
+      ),
+      // "Your RTGS transfer has been completed successfully. … Credited to
+      //  beneficiary A/c ending: XX7848 …" — the SECOND email about the same
+      // transfer, naming only the beneficiary's account. It was read as the
+      // transfer until 2026-12-02 (and, before 2026-11-29, as ₹2.6 lakh of
+      // income). Recording it as well as the first would count the money
+      // twice: the twin check pairs an email only with an SMS, never with
+      // another email.
+      _EmailTemplate.skip(
+        'repeat notice',
+        r'Your (?:RTGS|NEFT|IMPS) transfer has been completed successfully',
+      ),
+      // Salary and other credits by NEFT or fund transfer: "Rs.INR 51,577.65
+      //  has been successfully added to your account ending XX9463 from NEFT
+      //  Cr-ICIC0099999-ACME MANUFACTURING CO LTD-JAY RAJESH KEER-INXXXX0282
+      //  on 07-APR-2026." PUBLIC adds the "from FT- <narration>" form.
+      _EmailTemplate(
+        'Deposit',
+        TransactionType.credit,
+        '$_amt has been successfully added to your account ending '
+            r'X*(?<acct>\d{4}) from (?<payee>.+?) on '
+            r'(?<date>\d{2}-[A-Za-z]{3}-\d{4})',
+        payeeIsNarration: true,
+      ),
+      // PUBLIC. A cheque the user wrote, paid: "cheque no. 000123 has been
+      //  successfully cleared, and an amount of Rs. INR 50,000.00 has been
+      //  deducted from your account ending XXXXXXXX1234".
+      _EmailTemplate(
+        'Cheque',
+        TransactionType.debit,
+        r'cheque no\.? ?(?<chq>\d+) has been successfully cleared,? and an '
+            'amount of $_amt has been deducted from your account ending '
+            r'X*(?<acct>\d{4})?',
+        payeeFrom: (m) => 'Cheque ${m.namedGroup('chq')}',
+      ),
+      // PUBLIC. Into the user's own small-savings account: "You have
+      //  transferred Rs. 1,00,000.00 to your PPF/Sukanya Samriddhi Yojana
+      //  Account No. ending with XX0000 from your A/c No. XX1111, through
+      //  Online Banking on 05-06-2026."
+      _EmailTemplate(
+        'Transfer',
+        TransactionType.debit,
+        'You have transferred $_amt to your (?<payee>[A-Za-z/ ]+?) Account '
+            r'No\.? ending with X*\d{4} from your A/c No\.? X*(?<acct>\d{4}),? '
+            r'through .+? on (?<date>\d{2}-\d{2}-\d{4})',
+        // The scheme as the bank writes it: name cleaning would make it "Ppf".
+        payeeFrom: (m) => m.namedGroup('payee')!.trim(),
+        category: 'Investments',
       ),
       // "Rs. INR 1,94,682.00 is deducted from your account ending XX9463 and
       //  added to FLYWIRE TXN RFX 161126FLYT09602 account on 16-NOV-2026."
@@ -448,6 +533,17 @@ class EmailAlertParser {
         '$_amt has been debited from your HDFC Bank Credit Card ending '
             r'(?<acct>\d{4}) towards (?<payee>.+?) on '
             r'(?<date>\d{1,2} [A-Za-z]{3},? \d{4}) at (?<time>\d{2}:\d{2}:\d{2})',
+      ),
+      // PUBLIC, seen from July 2026: "Thank you for using your HDFC Bank
+      //  Credit Card ending in 1234 .You made a transaction of Rs. 422.00 at
+      //  SAMPLE MERCHANT on 06-07-2026 17:18:47 . Authorization code: 123456"
+      _EmailTemplate(
+        'Credit card',
+        TransactionType.debit,
+        r'Thank you for using your HDFC Bank Credit Card ending in '
+            r'(?<acct>\d{4})\s*\.\s*You made a transaction of '
+            '$_amt at (?<payee>.+?) on '
+            r'(?<date>\d{2}-\d{2}-\d{4}) (?<time>\d{2}:\d{2}:\d{2})',
       ),
       // "A transaction reversal of Rs. 484.00 has been initiated to your HDFC
       //  Bank Credit Card ending 7471 From Merchant: MYNTRA Date Time:
@@ -580,7 +676,8 @@ class EmailAlertParser {
     text = text.replaceFirst(RegExp(r'^X*\d+\s*-?\s*'), '');
     // "PE - ONLINE DISBURSEMENT - PE31102673509": a short code, then the
     // name.
-    text = text.replaceFirst(RegExp(r'^[A-Z]{1,4}\s+-\s+(?=[A-Za-z])'), '');
+    // "FT- ACME TRADERS" is the same with no space before the dash.
+    text = text.replaceFirst(RegExp(r'^[A-Z]{1,4}\s*-\s+(?=[A-Za-z])'), '');
     final m = RegExp(
       r'^([A-Za-z][A-Za-z&.\x27 ]*?)'
       r'(?:\s+(?:TXN|TRANSACTION|REF|RFX|RRN|UTR|ID|through)\b'

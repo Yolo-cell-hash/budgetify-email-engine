@@ -29,6 +29,8 @@ void main() {
   // Every real alert corpus, with the bank its rows must file under.
   const corpora = [
     ('hdfc_alerts.json', 'HDFC', 'HDFC Bank'),
+    // HDFC shapes known only from public, anonymised alerts.
+    ('hdfc_public_alerts.json', 'HDFC', 'HDFC Bank'),
     ('au_alerts.json', 'AU', 'AU Small Finance Bank'),
   ];
   for (final (file, bankId, bankName) in corpora) {
@@ -187,14 +189,39 @@ void main() {
       expect(r.skipped, 'no template');
     });
 
-    test('an outgoing transfer is money sent, filed under no account', () {
-      final t = read('rtgs_sent_260000');
+    test('an RTGS is recorded once, from its first email', () {
+      // HDFC sends two emails per transfer. The first names the user's
+      // account and the payee; the second ("completed", naming only the
+      // beneficiary's account) was the one read until 2026-12-02. Reading
+      // both would count the money twice.
+      final t = read('rtgs_initiated_260000');
       expect(t.type, TransactionType.debit);
-      expect(t.merchantName, 'RTGS to A/c XX7848');
-      // XX7848 is the beneficiary's account, not the user's.
-      expect(t.accountInfo, isNull);
-      expect(t.reviewReasons, isNull);
-      expect(t.parseSource, 'HDFC email · Outgoing transfer');
+      expect(t.accountInfo, 'XX9463');
+      expect(t.merchantName?.toLowerCase(), 'jay boi');
+      expect(t.parseSource, 'HDFC email · Transfer');
+      final second = EmailAlertParser.parseText(
+        from: 'alerts@hdfcbank.bank.in',
+        text: samples.firstWhere((s) => s['id'] == 'rtgs_sent_260000')['body']
+            as String,
+        receivedAt: received,
+      );
+      expect(second.transaction, isNull);
+      expect(second.skipped, 'repeat notice');
+    });
+
+    test('money into your own PPF is saving, not spending', () {
+      final ppf = ((jsonDecode(File('test/fixtures/emails/hdfc_public_alerts.json')
+                      .readAsStringSync()) as Map<String, dynamic>)['samples']
+                  as List)
+          .cast<Map<String, dynamic>>()
+          .firstWhere((s) => s['id'] == 'ppf_transfer');
+      final t = EmailAlertParser.parseText(
+        from: ppf['from'] as String,
+        text: ppf['body'] as String,
+        receivedAt: received,
+      ).transaction!;
+      expect(t.merchantName, 'PPF');
+      expect(t.category, 'Investments');
     });
 
     test('NEFT, RD and PE narrations give the name, not the rail', () {
