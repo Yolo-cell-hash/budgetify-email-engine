@@ -274,6 +274,7 @@ void main() {
       final r = await sync.connect();
       expect(r.added, 0);
       expect(await db.getAllTransactions(), hasLength(1));
+      expect(r.alreadyFromSms, 1, reason: 'reported, not "nothing new"');
     });
 
     test('email first: the SMS is recognised as already stored', () async {

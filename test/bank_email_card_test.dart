@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:budget_tracker/providers/app_preferences.dart';
 import 'package:budget_tracker/providers/locale_provider.dart';
 import 'package:budget_tracker/services/gmail_sync_service.dart';
@@ -16,9 +18,13 @@ class _FakeSync extends GmailSyncService {
   int disconnects = 0;
   GmailSyncResult next = const GmailSyncResult(added: 2, read: 5);
 
+  /// When set, reads wait on it, so a test can look at the card mid-read.
+  Completer<void>? gate;
+
   @override
   Future<GmailSyncResult> connect() async {
     connects++;
+    await gate?.future;
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString('gmail_sync_account', 'me@gmail.com');
     return next;
@@ -27,6 +33,7 @@ class _FakeSync extends GmailSyncService {
   @override
   Future<GmailSyncResult> sync() async {
     syncs++;
+    await gate?.future;
     return next;
   }
 
@@ -130,5 +137,52 @@ void main() {
     await tester.pumpAndSettle();
     expect(sync.disconnects, 1);
     expect(find.byKey(const ValueKey('gmail-connect')), findsOneWidget);
+  });
+  testWidgets('a first read says it is reading 30 days, then goes quiet',
+      (tester) async {
+    sync.gate = Completer<void>();
+    await pump(tester);
+    await tester.tap(find.byKey(const ValueKey('gmail-connect')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('gmail-disclosure-continue')));
+    await tester.pump();
+    await tester.pump();
+    expect(
+        find.text(
+            'Reading the last 30 days of bank emails. This can take a minute.'),
+        findsOneWidget);
+    sync.gate!.complete();
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('gmail-reading-note')), findsNothing);
+    await tester.pump(const Duration(seconds: 7));
+  });
+
+  testWidgets('a later read says it is reading new emails', (tester) async {
+    SharedPreferences.setMockInitialValues({
+      'gmail_sync_account': 'me@gmail.com',
+      'gmail_sync_last_run_ms': DateTime(2026, 12, 1).millisecondsSinceEpoch,
+    });
+    sync.gate = Completer<void>();
+    await pump(tester);
+    await tester.tap(find.byKey(const ValueKey('gmail-read-now')));
+    await tester.pump();
+    expect(find.text('Reading new bank emails…'), findsOneWidget);
+    sync.gate!.complete();
+    await tester.pumpAndSettle();
+    await tester.pump(const Duration(seconds: 7));
+  });
+
+  testWidgets('alerts already tracked from SMS are reported as such',
+      (tester) async {
+    SharedPreferences.setMockInitialValues(
+        {'gmail_sync_account': 'me@gmail.com'});
+    sync.next = const GmailSyncResult(read: 40, alreadyFromSms: 27);
+    await pump(tester);
+    await tester.tap(find.byKey(const ValueKey('gmail-read-now')));
+    await tester.pumpAndSettle();
+    expect(find.text('Read 27 payment alerts, all already tracked from your SMS'),
+        findsOneWidget);
+    expect(find.text('No new transactions in your bank emails'), findsNothing);
+    await tester.pump(const Duration(seconds: 7));
   });
 }

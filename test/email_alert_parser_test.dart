@@ -346,6 +346,13 @@ void main() {
       expect(r.skipped, 'no template');
     });
 
+    test('the EMAIL: storage prefix never reaches the screen', () {
+      expect(EmailAlertParser.displaySender('EMAIL:alerts@hdfcbank.bank.in'),
+          'alerts@hdfcbank.bank.in');
+      // SMS headers are shown exactly as received.
+      expect(EmailAlertParser.displaySender('AD-HDFCBK-S'), 'AD-HDFCBK-S');
+    });
+
     test('email rows file under the bank whose domain sent them', () {
       expect(
         BankDirectory.forSender('EMAIL:creditcards.alert@aubank.in').name,

@@ -127,6 +127,14 @@ class EmailAlertParser {
   static bool isEmailSender(String sender) =>
       sender.startsWith(senderPrefix);
 
+  /// A sender as a person should read it. Email rows store
+  /// "EMAIL:alerts@hdfcbank.bank.in" so SMS-only code can tell them apart;
+  /// the prefix is plumbing and never belongs on screen. Anything else is
+  /// returned unchanged.
+  static String displaySender(String sender) => isEmailSender(sender)
+      ? sender.substring(senderPrefix.length)
+      : sender;
+
   /// Every domain a known bank sends alerts from — what a mailbox search
   /// for alerts is limited to (GmailSyncService).
   static List<String> get searchDomains =>

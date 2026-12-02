@@ -30,13 +30,20 @@ class GmailSyncResult {
   /// Bank emails read (alerts, OTPs, notices — everything the search found).
   final int read;
 
+  /// Payment alerts not added because the same payment was already stored
+  /// from its SMS. On a first connect this is usually most of them, and
+  /// "nothing new" would read as if the emails had not been understood.
+  final int alreadyFromSms;
+
   final GmailSyncProblem? problem;
 
-  const GmailSyncResult({this.added = 0, this.read = 0, this.problem});
+  const GmailSyncResult(
+      {this.added = 0, this.read = 0, this.alreadyFromSms = 0, this.problem});
 
   const GmailSyncResult.failed(GmailSyncProblem this.problem)
       : added = 0,
-        read = 0;
+        read = 0,
+        alreadyFromSms = 0;
 
   bool get ok => problem == null;
 }
@@ -200,6 +207,7 @@ class GmailSyncService {
     final client = _http();
     var added = 0;
     var read = 0;
+    var alreadyFromSms = 0;
     var newest = watermarkMs ?? 0;
     final newlySeen = <String>[];
     try {
@@ -222,7 +230,14 @@ class GmailSyncService {
         if (alert == null) continue;
         final at = alert.receivedAt.millisecondsSinceEpoch;
         if (at > newest) newest = at;
-        if (await _store(alert)) added++;
+        switch (await _store(alert)) {
+          case _Stored.added:
+            added++;
+          case _Stored.alreadyFromSms:
+            alreadyFromSms++;
+          case _Stored.skipped:
+            break;
+        }
       }
     } on GmailAuthExpired {
       await _auth.forgetToken(token);
@@ -233,7 +248,10 @@ class GmailSyncService {
       await _remember(prefs, seen, newlySeen, newest);
       if (added > 0) notifyAppDataChanged();
       return GmailSyncResult(
-          added: added, read: read, problem: GmailSyncProblem.network);
+          added: added,
+          read: read,
+          alreadyFromSms: alreadyFromSms,
+          problem: GmailSyncProblem.network);
     } finally {
       client.close();
     }
@@ -241,7 +259,8 @@ class GmailSyncService {
     await _remember(prefs, seen, newlySeen, newest);
     await prefs.setInt(_lastRunKey, now.millisecondsSinceEpoch);
     if (added > 0) notifyAppDataChanged();
-    return GmailSyncResult(added: added, read: read);
+    return GmailSyncResult(
+        added: added, read: read, alreadyFromSms: alreadyFromSms);
   }
 
   Future<void> _remember(SharedPreferences prefs, Set<String> seen,
@@ -256,13 +275,15 @@ class GmailSyncService {
   /// Parse one email and store it the way an SMS is stored: the user's
   /// mutes, payee aliases, direction overrides and rules all apply, a
   /// deleted row stays deleted, and the same payment already stored from
-  /// its SMS is not added twice. True when a row was added.
-  Future<bool> _store(EmailAlert alert) async {
+  /// its SMS is not added twice.
+  Future<_Stored> _store(EmailAlert alert) async {
     final result = EmailAlertParser.parse(alert);
     var txn = result.transaction;
-    if (txn == null) return false;
+    if (txn == null) return _Stored.skipped;
 
-    if (await _db.isMessageMuted(txn.sender, txn.message)) return false;
+    if (await _db.isMessageMuted(txn.sender, txn.message)) {
+      return _Stored.skipped;
+    }
     txn = await _db.applyPayeeAlias(txn);
     txn = SmsParserService.classifyFromMerchantName(txn);
     txn = await _db.applyTypeOverride(txn);
@@ -270,7 +291,7 @@ class GmailSyncService {
 
     if (await _db.transactionExists(txn.message, txn.detectedAt,
         fingerprint: txn.fingerprint)) {
-      return false;
+      return _Stored.skipped;
     }
     if (await _db.hasChannelTwin(
       type: txn.type,
@@ -280,7 +301,7 @@ class GmailSyncService {
       upiRef: result.upiRef,
       accountInfo: txn.accountInfo,
     )) {
-      return false;
+      return _Stored.alreadyFromSms;
     }
 
     final rule = await _db.findMatchingRule(txn.merchantName, txn.type);
@@ -289,7 +310,7 @@ class GmailSyncService {
           category: rule.category, notes: rule.notes, isClassified: true);
     }
     await _db.insertTransaction(txn);
-    return true;
+    return _Stored.added;
   }
 
   /// For the SMS pipeline: whether this SMS's payment is already stored
@@ -311,3 +332,6 @@ class GmailSyncService {
     );
   }
 }
+
+/// What happened to one email in [GmailSyncService._store].
+enum _Stored { added, alreadyFromSms, skipped }

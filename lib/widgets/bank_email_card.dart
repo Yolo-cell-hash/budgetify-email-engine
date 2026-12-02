@@ -33,6 +33,11 @@ class _BankEmailCardState extends State<BankEmailCard> {
   bool _needsReconnect = false;
   bool _busy = false;
 
+  /// What the card says while a read runs: a first read covers
+  /// [GmailSyncService.initialLookback] of mail and takes up to a minute,
+  /// which a bare spinner made look stuck.
+  String? _readingNote;
+
   @override
   void initState() {
     super.initState();
@@ -50,7 +55,14 @@ class _BankEmailCardState extends State<BankEmailCard> {
   }
 
   Future<void> _run(Future<GmailSyncResult> Function() action) async {
-    setState(() => _busy = true);
+    final l10nNow = context.l10nRead;
+    setState(() {
+      _busy = true;
+      _readingNote = _lastRead == null
+          ? l10nNow.bankEmailReadingFirst(
+              GmailSyncService.initialLookback.inDays)
+          : l10nNow.bankEmailReading;
+    });
     GmailSyncResult? result;
     try {
       result = await action();
@@ -67,6 +79,7 @@ class _BankEmailCardState extends State<BankEmailCard> {
     if (!mounted) return;
     setState(() {
       _busy = false;
+      _readingNote = null;
       _needsReconnect = result?.problem == GmailSyncProblem.needsReconnect;
     });
     if (result == null) return;
@@ -76,7 +89,9 @@ class _BankEmailCardState extends State<BankEmailCard> {
         showAppToast(context,
             message: result.added > 0
                 ? l10n.bankEmailAdded(result.added)
-                : l10n.bankEmailNothingNew,
+                : result.alreadyFromSms > 0
+                    ? l10n.bankEmailAlreadyFromSms(result.alreadyFromSms)
+                    : l10n.bankEmailNothingNew,
             type: result.added > 0 ? AppToastType.success : AppToastType.info);
       case GmailSyncProblem.network:
         showAppToast(context,
@@ -183,6 +198,12 @@ class _BankEmailCardState extends State<BankEmailCard> {
               Text(l10n.bankEmailReconnectNeeded,
                   style: TextStyle(color: colors.warning, fontSize: 13)),
             ],
+          ],
+          if (_readingNote != null) ...[
+            const SizedBox(height: 6),
+            Text(_readingNote!,
+                key: const ValueKey('gmail-reading-note'),
+                style: TextStyle(color: colors.brandAccent, fontSize: 13)),
           ],
           const SizedBox(height: 10),
           Wrap(
