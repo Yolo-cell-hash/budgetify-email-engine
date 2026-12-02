@@ -37,13 +37,23 @@ class GmailSyncResult {
 
   final GmailSyncProblem? problem;
 
-  const GmailSyncResult(
-      {this.added = 0, this.read = 0, this.alreadyFromSms = 0, this.problem});
+  /// The rows stored, ids set, oldest first — what a background read
+  /// notifies about. [added] counts the same rows.
+  final List<TransactionModel> rows;
+
+  const GmailSyncResult({
+    this.added = 0,
+    this.read = 0,
+    this.alreadyFromSms = 0,
+    this.problem,
+    this.rows = const [],
+  });
 
   const GmailSyncResult.failed(GmailSyncProblem this.problem)
       : added = 0,
         read = 0,
-        alreadyFromSms = 0;
+        alreadyFromSms = 0,
+        rows = const [];
 
   bool get ok => problem == null;
 }
@@ -61,9 +71,11 @@ class GmailSyncResult {
 /// (an alert mailbox on a bank's own domain, with Gmail's DMARC pass).
 /// Each stored row keeps the alert paragraph, as an SMS row keeps its SMS.
 ///
-/// When: on demand (Settings → Sync now), right after connecting, and
-/// whenever Home loads if the last sync is older than [minInterval]. Not in
-/// the background yet.
+/// When: on demand (Settings → Read now), right after connecting, whenever
+/// Home loads, and every half hour in the background while a mailbox is
+/// connected (BackgroundService.gmailSyncTaskName) — each skipped when the
+/// last sync is younger than [minInterval]. A background read that stores
+/// anything notifies about it the way the SMS scan does.
 class GmailSyncService {
   GmailSyncService({
     GmailAuthorizer? authorizer,
@@ -77,6 +89,21 @@ class GmailSyncService {
 
   static final GmailSyncService instance = GmailSyncService();
 
+  /// Told when a mailbox is connected (true) or disconnected (false), so the
+  /// periodic background read runs only while there is a mailbox to read.
+  /// BackgroundService sets it when the app starts; left unset (tests, the
+  /// background isolate) nothing is scheduled. Failing to schedule never
+  /// fails a connect: the next app start schedules again.
+  static Future<void> Function(bool connected)? onConnectionChanged;
+
+  static Future<void> _connectionChanged(bool connected) async {
+    try {
+      await onConnectionChanged?.call(connected);
+    } catch (e) {
+      debugPrint('GmailSync: could not (un)schedule background reads: $e');
+    }
+  }
+
   final GmailAuthorizer _auth;
   final DatabaseService _db;
   final http.Client Function() _http;
@@ -86,6 +113,22 @@ class GmailSyncService {
   static const String _watermarkKey = 'gmail_sync_watermark_ms';
   static const String _lastRunKey = 'gmail_sync_last_run_ms';
   static const String _seenKey = 'gmail_sync_seen_ids';
+
+  /// Set when a read found that Google wants the person again, cleared by
+  /// the next read that works (or a connect / disconnect). Lets Settings
+  /// show "Reconnect" for a lapse a background read found.
+  static const String _needsReconnectKey = 'gmail_sync_needs_reconnect';
+
+  /// Whether the last read found Google wanting the person again.
+  static Future<bool> needsReconnect() async =>
+      (await SharedPreferences.getInstance()).getBool(_needsReconnectKey) ??
+      false;
+
+  static Future<GmailSyncResult> _lapsed() async {
+    await (await SharedPreferences.getInstance())
+        .setBool(_needsReconnectKey, true);
+    return const GmailSyncResult.failed(GmailSyncProblem.needsReconnect);
+  }
 
   /// How far back the first sync after connecting reaches.
   static const Duration initialLookback = Duration(days: 30);
@@ -136,9 +179,11 @@ class GmailSyncService {
       await prefs.setString(_accountKey, email ?? '');
       await prefs.remove(_watermarkKey);
       await prefs.remove(_seenKey);
+      await prefs.remove(_needsReconnectKey);
     } finally {
       client.close();
     }
+    await _connectionChanged(true);
     onAuthorized?.call();
     return sync();
   }
@@ -157,9 +202,16 @@ class GmailSyncService {
       debugPrint('GmailSync: revoke failed: $e');
     }
     final prefs = await SharedPreferences.getInstance();
-    for (final key in [_accountKey, _watermarkKey, _lastRunKey, _seenKey]) {
+    for (final key in [
+      _accountKey,
+      _watermarkKey,
+      _lastRunKey,
+      _seenKey,
+      _needsReconnectKey,
+    ]) {
       await prefs.remove(key);
     }
+    await _connectionChanged(false);
   }
 
   /// [sync], but only when connected and the last sync is older than
@@ -193,11 +245,9 @@ class GmailSyncService {
       token = await _auth.silentToken();
     } catch (e) {
       debugPrint('GmailSync: silent authorization failed: $e');
-      return const GmailSyncResult.failed(GmailSyncProblem.needsReconnect);
+      return _lapsed();
     }
-    if (token == null) {
-      return const GmailSyncResult.failed(GmailSyncProblem.needsReconnect);
-    }
+    if (token == null) return _lapsed();
 
     final prefs = await SharedPreferences.getInstance();
     final now = _now();
@@ -208,7 +258,7 @@ class GmailSyncService {
     final seen = (prefs.getStringList(_seenKey) ?? const <String>[]).toSet();
 
     final client = _http();
-    var added = 0;
+    final stored = <TransactionModel>[];
     var read = 0;
     var alreadyFromSms = 0;
     var newest = watermarkMs ?? 0;
@@ -233,9 +283,9 @@ class GmailSyncService {
         if (alert == null) continue;
         final at = alert.receivedAt.millisecondsSinceEpoch;
         if (at > newest) newest = at;
-        switch (await _store(alert)) {
+        switch (await _store(alert, stored)) {
           case _Stored.added:
-            added++;
+            break;
           case _Stored.alreadyFromSms:
             alreadyFromSms++;
           case _Stored.skipped:
@@ -245,25 +295,30 @@ class GmailSyncService {
     } on GmailAuthExpired {
       await _auth.forgetToken(token);
       if (retryOnExpiry) return _syncOnce(retryOnExpiry: false);
-      return const GmailSyncResult.failed(GmailSyncProblem.needsReconnect);
+      return _lapsed();
     } catch (e) {
       debugPrint('GmailSync: $e');
       await _remember(prefs, seen, newlySeen, newest);
-      if (added > 0) notifyAppDataChanged();
+      if (stored.isNotEmpty) notifyAppDataChanged();
       return GmailSyncResult(
-          added: added,
+          added: stored.length,
           read: read,
           alreadyFromSms: alreadyFromSms,
-          problem: GmailSyncProblem.network);
+          problem: GmailSyncProblem.network,
+          rows: stored);
     } finally {
       client.close();
     }
 
     await _remember(prefs, seen, newlySeen, newest);
     await prefs.setInt(_lastRunKey, now.millisecondsSinceEpoch);
-    if (added > 0) notifyAppDataChanged();
+    await prefs.remove(_needsReconnectKey);
+    if (stored.isNotEmpty) notifyAppDataChanged();
     return GmailSyncResult(
-        added: added, read: read, alreadyFromSms: alreadyFromSms);
+        added: stored.length,
+        read: read,
+        alreadyFromSms: alreadyFromSms,
+        rows: stored);
   }
 
   Future<void> _remember(SharedPreferences prefs, Set<String> seen,
@@ -278,8 +333,8 @@ class GmailSyncService {
   /// Parse one email and store it the way an SMS is stored: the user's
   /// mutes, payee aliases, direction overrides and rules all apply, a
   /// deleted row stays deleted, and the same payment already stored from
-  /// its SMS is not added twice.
-  Future<_Stored> _store(EmailAlert alert) async {
+  /// its SMS is not added twice. A stored row is appended to [into].
+  Future<_Stored> _store(EmailAlert alert, List<TransactionModel> into) async {
     final result = EmailAlertParser.parse(alert);
     var txn = result.transaction;
     if (txn == null) return _Stored.skipped;
@@ -312,7 +367,8 @@ class GmailSyncService {
       txn = txn.copyWith(
           category: rule.category, notes: rule.notes, isClassified: true);
     }
-    await _db.insertTransaction(txn);
+    final id = await _db.insertTransaction(txn);
+    into.add(txn.copyWith(id: id));
     return _Stored.added;
   }
 

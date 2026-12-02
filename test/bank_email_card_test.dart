@@ -120,6 +120,20 @@ void main() {
     expect(find.byKey(const ValueKey('gmail-reconnect')), findsOneWidget);
   });
 
+  testWidgets('a lapse a background read found offers Reconnect at once',
+      (tester) async {
+    // The "Bank emails paused" notice sends the person here; the card must
+    // not need a read of its own to know.
+    SharedPreferences.setMockInitialValues({
+      'gmail_sync_account': 'me@gmail.com',
+      'gmail_sync_needs_reconnect': true,
+    });
+    await pump(tester);
+    expect(find.text('Google needs you to connect Gmail again.'),
+        findsOneWidget);
+    expect(find.byKey(const ValueKey('gmail-reconnect')), findsOneWidget);
+  });
+
   testWidgets('Disconnect asks first, then forgets the mailbox',
       (tester) async {
     SharedPreferences.setMockInitialValues(

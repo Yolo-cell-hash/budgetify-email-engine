@@ -47,10 +47,14 @@ class _BankEmailCardState extends State<BankEmailCard> {
   Future<void> _load() async {
     final account = await GmailSyncService.connectedAccount();
     final last = await GmailSyncService.lastSync();
+    // A lapse a background read found: its notice sends the person here,
+    // so the card must offer Reconnect without a read of its own first.
+    final lapsed = await GmailSyncService.needsReconnect();
     if (!mounted) return;
     setState(() {
       _account = account;
       _lastRead = last;
+      _needsReconnect = lapsed;
     });
   }
 

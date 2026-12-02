@@ -173,6 +173,50 @@ void main() {
       expect(rows.single.sender, 'EMAIL:alerts@hdfcbank.bank.in');
     });
 
+    test('the result hands back the stored rows, ids set, for notifying',
+        () async {
+      gmail.messages['m1'] = _message('m1');
+      final r = await sync.connect();
+      final stored = await db.getAllTransactions();
+      expect(r.rows, hasLength(r.added));
+      expect(r.rows.single.id, stored.single.id);
+      expect(r.rows.single.amount, 100);
+    });
+
+    test('connecting schedules background reads; disconnecting stops them',
+        () async {
+      final calls = <bool>[];
+      GmailSyncService.onConnectionChanged = (c) async => calls.add(c);
+      addTearDown(() => GmailSyncService.onConnectionChanged = null);
+      gmail.messages['m1'] = _message('m1');
+      await sync.connect();
+      expect(calls, [true]);
+      await sync.disconnect();
+      expect(calls, [true, false]);
+    });
+
+    test('a lapse is remembered for Settings until a read works', () async {
+      gmail.messages['m1'] = _message('m1');
+      await sync.connect();
+      expect(await GmailSyncService.needsReconnect(), isFalse);
+      auth.token = null; // Google wants the person again
+      final r = await sync.sync();
+      expect(r.problem, GmailSyncProblem.needsReconnect);
+      expect(await GmailSyncService.needsReconnect(), isTrue);
+      auth.token = 'tok-1';
+      await sync.sync();
+      expect(await GmailSyncService.needsReconnect(), isFalse);
+    });
+
+    test('a scheduler that fails never fails the connect', () async {
+      GmailSyncService.onConnectionChanged =
+          (_) async => throw StateError('WorkManager not ready');
+      addTearDown(() => GmailSyncService.onConnectionChanged = null);
+      gmail.messages['m1'] = _message('m1');
+      final r = await sync.connect();
+      expect(r.added, 1);
+    });
+
     test('a second sync re-reads nothing it has seen', () async {
       gmail.messages['m1'] = _message('m1');
       await sync.connect();
