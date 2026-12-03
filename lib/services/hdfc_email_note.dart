@@ -12,7 +12,7 @@ import 'gmail_sync_service.dart';
 /// yet, and an HDFC SMS among their transactions of the last
 /// [recentWindow] (an old HDFC account they have since left doesn't count).
 /// Once shown it never comes back, whatever the answer — the offer stands
-/// in Settings → SMS Scanning → Bank alert emails.
+/// in Settings → Automatic Scanning → Bank alert emails.
 class HdfcEmailNote {
   HdfcEmailNote._();
 

@@ -7,7 +7,7 @@ import 'app_dialog.dart';
 import 'app_toast.dart';
 import 'sheet_insets.dart';
 
-/// Settings → SMS: read bank alert emails from Gmail.
+/// Settings → Automatic Scanning: read bank alert emails from Gmail.
 ///
 /// Three states — not connected (a pitch and Connect), connected (the
 /// mailbox, when it was last read, Read now and Disconnect) and needing
