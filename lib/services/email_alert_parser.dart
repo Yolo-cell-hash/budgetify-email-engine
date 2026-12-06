@@ -105,6 +105,10 @@ class EmailAlertParser {
   /// A domain alone is still too wide — banks also mail job adverts, lead
   /// notices and statements from it — so each bank also says which mailboxes
   /// carry alerts. Add a bank only with real emails and templates for it.
+  /// The banks read, by id. Settings names every one of them
+  /// (AppStrings.bankEmailBanks); a test keeps the two in step.
+  static List<String> get bankIds => [for (final b in _banks) b.id];
+
   static final List<_EmailBank> _banks = [
     _EmailBank(
       id: 'HDFC',

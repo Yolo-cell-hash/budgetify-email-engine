@@ -151,7 +151,9 @@ class _BankEmailCardState extends State<BankEmailCard> {
     final colors = AppColors.of(context);
     final l10n = context.l10n;
     final connected = _account != null;
-    final subtle = TextStyle(color: colors.textSecondary, fontSize: 13);
+    // Sized like the list rows around it (Material 3 ListTile: bodyLarge
+    // title, 14 pt supporting text).
+    final subtle = TextStyle(color: colors.textSecondary, fontSize: 14);
 
     return Padding(
       padding: const EdgeInsets.fromLTRB(16, 14, 16, 12),
@@ -164,10 +166,10 @@ class _BankEmailCardState extends State<BankEmailCard> {
               const SizedBox(width: 14),
               Expanded(
                 child: Text(l10n.bankEmailTitle,
-                    style: TextStyle(
-                        fontSize: 16,
-                        fontWeight: FontWeight.w600,
-                        color: colors.text)),
+                    style: Theme.of(context)
+                        .textTheme
+                        .bodyLarge
+                        ?.copyWith(color: colors.text)),
               ),
               if (_busy)
                 const SizedBox(
@@ -192,14 +194,14 @@ class _BankEmailCardState extends State<BankEmailCard> {
             if (_needsReconnect) ...[
               const SizedBox(height: 6),
               Text(l10n.bankEmailReconnectNeeded,
-                  style: TextStyle(color: colors.warning, fontSize: 13)),
+                  style: TextStyle(color: colors.warning, fontSize: 14)),
             ],
           ],
           if (_readingNote != null) ...[
             const SizedBox(height: 6),
             Text(_readingNote!,
                 key: const ValueKey('gmail-reading-note'),
-                style: TextStyle(color: colors.brandAccent, fontSize: 13)),
+                style: TextStyle(color: colors.brandAccent, fontSize: 14)),
           ],
           const SizedBox(height: 10),
           Wrap(
@@ -229,8 +231,13 @@ class _BankEmailCardState extends State<BankEmailCard> {
                 TextButton(
                   key: const ValueKey('gmail-disconnect'),
                   onPressed: _busy ? null : _disconnect,
+                  // An explicit colour overrides the disabled one, so dim
+                  // it by hand while a read runs.
                   child: Text(l10n.bankEmailDisconnect,
-                      style: TextStyle(color: colors.textSecondary)),
+                      style: TextStyle(
+                          color: _busy
+                              ? colors.textTertiary
+                              : colors.textSecondary)),
                 ),
               ],
             ],
