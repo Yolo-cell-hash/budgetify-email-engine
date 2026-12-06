@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../l10n/l10n.dart';
 import '../providers/theme_provider.dart';
+import '../services/drive_backup_service.dart';
 import '../services/gmail_sync_service.dart';
 import 'app_dialog.dart';
 import 'app_toast.dart';
@@ -98,13 +99,19 @@ class _BankEmailCardState extends State<BankEmailCard> {
   }
 
   Future<void> _disconnect() async {
+    // Google keeps one grant per app: withdrawing Gmail's withdraws
+    // Drive's too, so automatic backup would pause with it.
+    final driveToo = await DriveBackupService.isEnabled();
+    if (!mounted) return;
     final l10n = context.l10nRead;
     final ok = await showAppDialog<bool>(
       context,
       builder: (ctx) => AppDialog(
         icon: Icons.link_off_rounded,
         title: l10n.gmailDisconnectTitle,
-        subtitle: l10n.gmailDisconnectBody,
+        subtitle: driveToo
+            ? '${l10n.gmailDisconnectBody} ${l10n.gmailDisconnectDriveToo}'
+            : l10n.gmailDisconnectBody,
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(ctx, false),

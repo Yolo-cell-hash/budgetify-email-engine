@@ -5,6 +5,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../models/transaction_model.dart';
 import 'app_events.dart';
 import 'database_service.dart';
+import 'drive_backup_service.dart';
 import 'email_alert_parser.dart';
 import 'gmail_client.dart';
 import 'sms_parser_service.dart';
@@ -197,6 +198,8 @@ class GmailSyncService {
       if (token != null) {
         await _auth.revoke(token);
         await _auth.forgetToken(token);
+        // Revoking withdraws the app's whole grant, Drive's share too.
+        await DriveBackupService.markGrantWithdrawn();
       }
     } catch (e) {
       debugPrint('GmailSync: revoke failed: $e');

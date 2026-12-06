@@ -153,6 +153,28 @@ void main() {
     expect(sync.disconnects, 1);
     expect(find.byKey(const ValueKey('gmail-connect')), findsOneWidget);
   });
+
+  testWidgets('with Drive backup on, Disconnect says it pauses that too',
+      (tester) async {
+    SharedPreferences.setMockInitialValues({
+      'gmail_sync_account': 'me@gmail.com',
+      'drive_backup_enabled': true,
+    });
+    await pump(tester);
+    await tester.tap(find.byKey(const ValueKey('gmail-disconnect')));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Google Drive pauses too'), findsOneWidget);
+  });
+
+  testWidgets('with Drive backup off, Disconnect does not mention Drive',
+      (tester) async {
+    SharedPreferences.setMockInitialValues(
+        {'gmail_sync_account': 'me@gmail.com'});
+    await pump(tester);
+    await tester.tap(find.byKey(const ValueKey('gmail-disconnect')));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Drive'), findsNothing);
+  });
   testWidgets('a first read says it is reading 30 days, then goes quiet',
       (tester) async {
     sync.gate = Completer<void>();

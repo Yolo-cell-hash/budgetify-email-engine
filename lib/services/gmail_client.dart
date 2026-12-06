@@ -31,18 +31,27 @@ abstract class GmailAuthorizer {
   Future<void> revoke(String token);
 }
 
-/// [GmailAuthorizer] through Google Play services' authorization API.
+/// [GmailAuthorizer] through Google Play services' authorization API, for
+/// one set of [scopes] — gmail.readonly by default; Drive backup asks for
+/// drive.file through the same class.
 ///
 /// Authorization only — no Google sign-in, no ID token, no web client: the
 /// app needs a token to read mail, not to know who the person is. The
 /// Android OAuth client is matched by package name and signing-key SHA-1
 /// in the Google Cloud project (docs/gmail-sync-setup.md).
+///
+/// One grant covers every scope the app has: revoking a token ([revoke], on
+/// Gmail's Disconnect) withdraws Drive's access too, and Drive backup then
+/// asks to reconnect.
 class GoogleGmailAuthorizer implements GmailAuthorizer {
-  GoogleGmailAuthorizer({http.Client Function()? httpClient})
-      : _http = httpClient ?? http.Client.new;
+  GoogleGmailAuthorizer({
+    http.Client Function()? httpClient,
+    this.scopes = const [kGmailReadonlyScope],
+  }) : _http = httpClient ?? http.Client.new;
 
   final http.Client Function() _http;
-  Future<void>? _initializing;
+  final List<String> scopes;
+  static Future<void>? _initializing;
 
   Future<GoogleSignInAuthorizationClient> _client() async {
     await (_initializing ??= GoogleSignIn.instance.initialize());
@@ -51,15 +60,13 @@ class GoogleGmailAuthorizer implements GmailAuthorizer {
 
   @override
   Future<String?> silentToken() async {
-    final auth =
-        await (await _client()).authorizationForScopes([kGmailReadonlyScope]);
+    final auth = await (await _client()).authorizationForScopes(scopes);
     return auth?.accessToken;
   }
 
   @override
   Future<String> interactiveToken() async {
-    final auth =
-        await (await _client()).authorizeScopes([kGmailReadonlyScope]);
+    final auth = await (await _client()).authorizeScopes(scopes);
     return auth.accessToken;
   }
 

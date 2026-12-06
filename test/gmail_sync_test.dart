@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:budget_tracker/models/transaction_model.dart';
 import 'package:budget_tracker/services/database_service.dart';
+import 'package:budget_tracker/services/drive_backup_service.dart';
 import 'package:budget_tracker/services/gmail_client.dart';
 import 'package:budget_tracker/services/gmail_sync_service.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -297,6 +298,23 @@ void main() {
       expect(auth.revoked, ['tok-1']);
       expect(await GmailSyncService.connectedAccount(), isNull);
       expect(await db.getAllTransactions(), hasLength(1));
+    });
+
+    test('disconnect pauses automatic Drive backup, which shares the grant',
+        () async {
+      await sync.connect();
+      SharedPreferences.setMockInitialValues({
+        'gmail_sync_account': 'me@gmail.com',
+        'drive_backup_enabled': true,
+      });
+      await sync.disconnect();
+      expect(await DriveBackupService.needsReconnect(), isTrue);
+    });
+
+    test('disconnect leaves Drive alone when its backup is off', () async {
+      await sync.connect();
+      await sync.disconnect();
+      expect(await DriveBackupService.needsReconnect(), isFalse);
     });
   });
 
