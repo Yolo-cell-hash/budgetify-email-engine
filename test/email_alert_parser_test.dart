@@ -36,6 +36,7 @@ void main() {
     // SBI and SBI Card, known only from public, anonymised alerts so far.
     ('sbi_public_alerts.json', 'SBI', 'State Bank of India'),
     ('au_alerts.json', 'AU', 'AU Small Finance Bank'),
+    ('saraswat_alerts.json', 'Saraswat', 'Saraswat Co-operative Bank'),
   ];
   for (final (file, bankId, bankName) in corpora) {
     group('every real alert in $file', () {
@@ -366,6 +367,61 @@ void main() {
           isTrue);
       expect(EmailAlertParser.isTrusted(address, passFor('hdfcbank.net')),
           isFalse);
+    });
+
+    test('Saraswat: alert@ on either domain is trusted, other mailboxes '
+        'and look-alikes are not', () {
+      for (final domain in ['saraswatbank.co.in', 'saraswat.bank.in']) {
+        expect(EmailAlertParser.isTrusted('alert@$domain', passFor(domain)),
+            isTrue,
+            reason: domain);
+      }
+      for (final address in [
+        'estatement@saraswatbank.co.in',
+        'noreply@saraswatbank.co.in',
+        'alert@saraswatbank.co.in.example.com',
+        'alert@mysaraswatbank.co.in',
+      ]) {
+        final domain = address.split('@').last;
+        expect(EmailAlertParser.isTrusted(address, passFor(domain)), isFalse,
+            reason: address);
+      }
+      expect(BankDirectory.forSender('EMAIL:alert@saraswatbank.co.in').name,
+          'Saraswat Co-operative Bank');
+    });
+
+    test('Saraswat: only the table is kept, never the helpdesk sign-off', () {
+      final s = ((jsonDecode(File('test/fixtures/emails/saraswat_alerts.json')
+              .readAsStringSync()) as Map<String, dynamic>)['samples'] as List)
+          .cast<Map<String, dynamic>>()
+          .first;
+      final t = EmailAlertParser.parseText(
+        from: s['from'] as String,
+        text: s['body'] as String,
+        receivedAt: received,
+      ).transaction!;
+      expect(t.message, endsWith('UPI/544386767177/PARAG SHAN/SB'));
+      expect(t.message, isNot(contains('022-41572070')));
+      expect(t.parseSource, 'Saraswat email · Account credit');
+    });
+
+    test('Saraswat: a UPI payment out reads the same table', () {
+      // The SMS for the same rail says "towards UPI/340983713462/HUSAIN M
+      // N/SR."; the email's Particulars carry the same narration.
+      final r = EmailAlertParser.parseText(
+        from: 'alert@saraswatbank.co.in',
+        text: 'Dear Customer, Below is a summary of Debit Transaction: '
+            'Date, Time : 07-12-2026 10:02:11 Debit Account No: XX0404 '
+            'Amount: INR 45.00 Particulars: - UPI/634112345678/HUSAIN M N/SR '
+            'We advise that you keep this email as a reference of your '
+            'transaction.',
+        receivedAt: received,
+      );
+      final t = r.transaction!;
+      expect(t.type, TransactionType.debit);
+      expect(t.amount, 45.0);
+      expect(t.merchantName, 'Husain M N');
+      expect(r.upiRef, '634112345678');
     });
 
     test('AU never guesses: an unknown AU shape is skipped, not read', () {

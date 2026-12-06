@@ -154,6 +154,15 @@ class EmailAlertParser {
       // creditcard@ (applications, KYC) and intimation@ do not.
       alertMailbox: RegExp(r'alert'),
     ),
+    // Saraswat Co-operative Bank: alert@saraswatbank.co.in (real emails,
+    // Nov–Dec 2026). Its site already lives on saraswat.bank.in, so the
+    // mail will follow. Both domains publish DMARC p=reject.
+    _EmailBank(
+      id: 'Saraswat',
+      name: 'Saraswat Co-operative Bank',
+      domains: ['saraswatbank.co.in', 'saraswat.bank.in'],
+      alertMailbox: RegExp(r'alert'),
+    ),
   ];
 
   static bool isEmailSender(String sender) =>
@@ -340,7 +349,9 @@ class EmailAlertParser {
   /// the bank attaches to every email — and the first of these is exactly
   /// the line that made the SMS parser file payees as "Bank Charges".
   static final RegExp _footer = RegExp(
-    r'For more details on Service charges|©|\(c\)\s*HDFC Bank',
+    r'For more details on Service charges|©|\(c\)\s*HDFC Bank'
+    // Saraswat's sign-off, before its helpdesk number.
+    r'|We advise that you keep this email',
     caseSensitive: false,
   );
 
@@ -814,7 +825,50 @@ class EmailAlertParser {
         r'Payment of (?:Rs\.?|INR)\s*[\d,]+(?:\.\d+)? was credited to your Card',
       ),
     ],
+    // Saraswat Co-operative Bank; real emails in
+    // test/fixtures/emails/saraswat_alerts.json. One table for every
+    // account transaction, the direction named twice:
+    // "Below is a summary of Credit Transaction: Date, Time : 06-12-2026
+    //  09:29:04 Credit Account No: XX0404 Amount: INR 600.00 Particulars: -
+    //  UPI/544386767177/PARAG SHAN/SB"
+    'Saraswat': [
+      _EmailTemplate(
+        'Account debit',
+        TransactionType.debit,
+        _saraswatTable('Debit'),
+        payeeFrom: (m) =>
+            EmailAlertParser._saraswatParticulars(m.namedGroup('payee')),
+      ),
+      _EmailTemplate(
+        'Account credit',
+        TransactionType.credit,
+        _saraswatTable('Credit'),
+        payeeFrom: (m) =>
+            EmailAlertParser._saraswatParticulars(m.namedGroup('payee')),
+      ),
+    ],
   };
+
+  /// Saraswat's transaction table, flattened, for one direction.
+  static String _saraswatTable(String direction) =>
+      'summary of $direction Transaction\\s*:?\\s*'
+      r'Date\s*,?\s*Time\s*:?\s*(?<date>\d{2}[-/]\d{2}[-/]\d{4})\s*'
+      r'(?<time>\d{1,2}:\d{2}(?::\d{2})?)?\s*'
+      '$direction Account No\\.?\\s*:?\\s*X*(?<acct>\\d{3,6})\\s*'
+      'Amount\\s*:?\\s*$_amt'
+      r'(?:\s*Particulars\s*:?\s*-?\s*(?<payee>.+?))?\s*(?:We advise\b|$)';
+
+  /// The payee in a Saraswat alert's "Particulars".
+  /// "UPI/544386767177/PARAG SHAN/SB" → the name after the reference, read
+  /// as ICICI's "Info:" narration is; "CRCARD AUTODEBIT 30112026" → the
+  /// person's own Saraswat credit-card bill, paid from the account.
+  static String? _saraswatParticulars(String? info) {
+    if (info == null || info.trim().isEmpty) return null;
+    if (RegExp(r'^CR\s*CARD\b', caseSensitive: false).hasMatch(info.trim())) {
+      return 'Credit Card Bill';
+    }
+    return _iciciInfoName(info);
+  }
 
   static String? _upiRefIn(String body) => RegExp(
         r'(?:UPI transaction reference (?:no\.?:?|number is)|UPI Reference No\.?:?'
