@@ -1,6 +1,7 @@
 {
   "_about": [
     "ICICI Bank alert shapes known only from public, anonymised alerts: github.com/akhilnarang/bank-email-parser (MIT, parsers/icici.py, checked 2026-12-02) and the two samples that used to sit in other_banks.json. Names, amounts, accounts and references here are invented in the same shape; sender addresses other than credit_cards@/cards@icicibank.com are assumed.",
+    "Real, publicly posted ICICI emails (checked 2026-12-06), wording and spacing kept, names/amounts/accounts/refs invented: a debit-card purchase from alert@icicibank.com (Scribd 937668206, Dec 2022) and a card spend from credit_cards@icicibank.com (Scribd 694497780, Nov 2023); an account alert with a 'UPI/P2A/<ref>/<vpa>' narration (Hugging Face gandharvbakshi/SMS-dataset-sample-10k); an older 'your Account XX… debited … Info: BIL*…' alert (Stack Overflow 59434140). ICICI's own SMS: small-payment SMS end 7 Jan 2027, email for all amounts.",
     "ICICI began moving some alerts from SMS to email on 2026-12-06 (reported by the developer). Every template these pin is marked PUBLIC in EmailAlertParser; when a real ICICI email arrives, add it here (or to a real-alerts file) and correct the template if it differs.",
     "`expected` works as in hdfc_alerts.json."
   ],
@@ -164,6 +165,64 @@
         "amount": 2130.3,
         "payee": "Amazon",
         "date": "2026-01-19"
+      }
+    },
+    {
+      "id": "icici_debit_card_purchase_real",
+      "from": "alert@icicibank.com",
+      "subject": "Transaction alert for your ICICI Bank debit card",
+      "body": "Dear Customer, A purchase of INR 1,240.00 has been made using your Debit Card linked to ICICI Bank Account XX214 on 05-Dec-26. Info: VPS*ANNAPURNA .The available balance in your account is INR 48,210.55.In case you have not done this transaction, please call on 18002662 or SMS BLOCK 214 to 9215676766 from your registered mobile number. NEVER SHARE your Card number, CVV, PIN, OTP, Internet Banking User ID, Password or URN with anyone, even if the caller claims to be a bank employee.Sincerely,Team ICICI BankThis is an auto-generated e-mail. Please do not reply.",
+      "expected": {
+        "kind": "txn",
+        "type": "debit",
+        "amount": 1240.0,
+        "account": "XX214",
+        "payee": "Annapurna",
+        "date": "2026-12-05"
+      }
+    },
+    {
+      "id": "icici_cc_spend_real_layout",
+      "from": "credit_cards@icicibank.com",
+      "subject": "Transaction alert for your ICICI Bank Credit Card",
+      "body": "Dear Customer,Your ICICI Bank Credit Card XX7788 has been used for a transaction of INR 2,059.00 on Dec 05, 2026 at 12:23:43. Info: BIGBASKET. The Available Credit Limit on your card is INR 3,80,387.23 and Total Credit Limit is INR 4,20,000.00. The above limits are a total of the limits of all the Credit Cards issued to the primary card holder, including any supplementary cards.",
+      "expected": {
+        "kind": "txn",
+        "type": "debit",
+        "amount": 2059.0,
+        "account": "XX7788",
+        "payee": "Bigbasket",
+        "date": "2026-12-05",
+        "time": "12:23:43"
+      }
+    },
+    {
+      "id": "icici_account_upi_p2a",
+      "from": "alert@icicibank.com",
+      "subject": "(not given in the source)",
+      "body": "Dear Customer, your ICICI Bank Account XX214 has been credited with INR 750.00 on 05-Dec-26. The Available Balance is INR 12,000.00. Info: UPI/P2A/633700112233/ravi.kumar@okhdfcbank.",
+      "expected": {
+        "kind": "txn",
+        "type": "credit",
+        "amount": 750.0,
+        "account": "XX214",
+        "payee": "Ravi Kumar",
+        "date": "2026-12-05",
+        "ref": "633700112233"
+      }
+    },
+    {
+      "id": "icici_account_bill_older_style",
+      "from": "alert@icicibank.com",
+      "subject": "(not given in the source)",
+      "body": "Dear Customer, your Account XX214 has been debited with INR 2,450.00 on 04-Dec-26. Info: BIL*001234567890. The Available Balance is INR 9,820.40. For dispute call 04033667777.",
+      "expected": {
+        "kind": "txn",
+        "type": "debit",
+        "amount": 2450.0,
+        "account": "XX214",
+        "payee": "Bill payment",
+        "date": "2026-12-04"
       }
     }
   ]

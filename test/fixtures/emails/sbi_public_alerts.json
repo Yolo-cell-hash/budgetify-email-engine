@@ -1,6 +1,7 @@
 {
   "_about": [
     "SBI and SBI Card alert shapes known only from public, anonymised alerts (github.com/akhilnarang/bank-email-parser, parsers/sbi.py, checked 2026-12-02). Names, amounts, accounts and references are invented in the same shape; sender mailboxes are assumed.",
+    "Real, publicly posted SBI emails (checked 2026-12-06), wording and spacing kept, names/amounts/accounts/UTRs invented: two NEFT credits from neftinfo.itps@alerts.sbi.co.in (Scribd 685370817, May 2023; Scribd 839284171) — colons without spaces, and in one a full stop after the account. Senders seen in a working Gmail parser (github.com/rajat1401/expense-tracker): donotreply.sbiatm@alerts.sbi.co.in, cards@sbicard.com. SBI's X account: cbssbi.cas@alerts.sbi.co.in sends account statements.",
     "SBI sends no UPI alert email yet. RBI's directions make it email every electronic transaction from 1 Jan 2027; the first real one decides the UPI template. Every template these pin is marked PUBLIC in EmailAlertParser.",
     "`expected` works as in hdfc_alerts.json."
   ],
@@ -22,7 +23,7 @@
     },
     {
       "id": "sbi_neft_credit",
-      "from": "alerts@sbi.co.in",
+      "from": "neftinfo.itps@alerts.sbi.co.in",
       "subject": "(not given in the source)",
       "body": "Dear Customer, Your account has been credited for NEFT received as per the details given below Credited to Your A/c: XX9999 Amount: INR 12,345.00 UTR No.: SAMP1234A5678901 Date: 05/12/2026 Sent by: Mr RAMESH PATIL Sender Bank IFSC: SAMP0001234",
       "expected": {
@@ -36,7 +37,7 @@
     },
     {
       "id": "sbicard_spend",
-      "from": "onlinesbicard@sbicard.com",
+      "from": "cards@sbicard.com",
       "subject": "(not given in the source)",
       "body": "Dear Cardholder, Rs.1,500.00 spent on your SBI Credit Card ending 1234 at SWIGGY on 05/12/26. Trxn. not done by you? Report at https://sbicard.com/Dispute",
       "expected": {
@@ -90,6 +91,34 @@
       "expected": {
         "kind": "ignore",
         "why": "marketing"
+      }
+    },
+    {
+      "id": "sbi_neft_credit_real_layout",
+      "from": "neftinfo.itps@alerts.sbi.co.in",
+      "subject": "NEFT Transaction",
+      "body": "Dear Customer, Thank you for banking with State Bank of India. Your account has been credited for NEFT received as per the details given below Credited to Your A/c: XX7712 Amount:INR 18,500.00 UTR No.:N123456789012345 Date:04/12/2026 Sent by:ACME TRADERS PUNE Sender Bank IFSC:ABCD0001234 This is an auto generated mail. Please do not reply to this message or on this email address. Sincerely, SBI NEFT Team",
+      "expected": {
+        "kind": "txn",
+        "type": "credit",
+        "amount": 18500.0,
+        "account": "XX7712",
+        "payee": "Acme Traders",
+        "date": "2026-12-04"
+      }
+    },
+    {
+      "id": "sbi_neft_credit_full_stops",
+      "from": "neftinfo.itps@alerts.sbi.co.in",
+      "subject": "NEFT Transaction",
+      "body": "Dear Customer, Thank you for banking with State Bank of India. Your account has been credited for NEFT received as per the details given below Credited to Your A/c:XX2134. Amount: INR 12,000.00. UTR No.: SBIN12345678901 Date: 03/12/2026 Sent by: OLD COINS COMPANY Sender Bank IFSC: SBIN0001234",
+      "expected": {
+        "kind": "txn",
+        "type": "credit",
+        "amount": 12000.0,
+        "account": "XX2134",
+        "payee": "Old Coins",
+        "date": "2026-12-03"
       }
     }
   ]

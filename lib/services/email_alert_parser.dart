@@ -359,7 +359,15 @@ class EmailAlertParser {
   static final List<(String, RegExp)> _ignoreRules = [
     // "823354 is the OTP for the transaction of INR 269.00 at …" — the
     // purchase itself arrives as its own email.
-    ('otp', RegExp(r'\bOTP\b')),
+    // Only the code itself: "<code> is the OTP for …" / "your OTP is …".
+    // Banks' safety footers say "NEVER SHARE your … PIN, OTP …" on real
+    // payment alerts (ICICI's debit-card email), so the bare word is not
+    // enough.
+    (
+      'otp',
+      RegExp(r'\b\d{4,8} is (?:the|your) OTP\b|\byour OTP is\b',
+          caseSensitive: false),
+    ),
     // "a transaction using your … Debit Card … could not be completed",
     // "the transaction of Rs. 2369.14 … has declined",
     // "a transaction of Rs. 204.00 … was declined at SWIGGY".
@@ -609,25 +617,41 @@ class EmailAlertParser {
       ),
     ],
     // ICICI Bank. Every template here is PUBLIC (see above): ICICI started
-    // moving alerts to email-only on 6 Dec 2026 and no real ICICI email has
-    // reached the developer yet. Samples: icici_public_alerts.json.
+    // cuts small-payment SMS from 7 Jan 2027. Public evidence (all in
+    // icici_public_alerts.json): two real emails uploaded to Scribd — a
+    // debit-card purchase from alert@icicibank.com (Dec 2022) and a card
+    // spend from credit_cards@icicibank.com (Nov 2023) — plus a public
+    // dataset's account alert with a "UPI/P2A/<ref>/<vpa>" narration.
     'ICICI': [
       // "Your ICICI Bank Account XX214 has been debited with INR 450.00 on
       //  06-Dec-26. Info: UPI/633712345678/SRI SAI TIFFINS/…" — and credited.
       _EmailTemplate(
         'Account debit',
         TransactionType.debit,
-        r'Your ICICI Bank Account X*(?<acct>\d{3,4}) has been debited with '
+        r'Your (?:ICICI Bank )?Account X*(?<acct>\d{3,6}) has been debited with '
             '$_amt on '
-            r'(?<date>\d{1,2}-[A-Za-z]{3}-\d{2,4})(?:\.?\s*Info:\s*(?<payee>.+?)\.(?:\s|$))?',
+            r'(?<date>\d{1,2}-[A-Za-z]{3}-\d{2,4})(?:.*?Info:\s*(?<payee>.+?)\s*\.(?:\s|$))?',
         payeeFrom: (m) => EmailAlertParser._iciciInfoName(m.namedGroup('payee')),
       ),
       _EmailTemplate(
         'Account credit',
         TransactionType.credit,
-        r'Your ICICI Bank Account X*(?<acct>\d{3,4}) has been credited with '
+        r'Your (?:ICICI Bank )?Account X*(?<acct>\d{3,6}) has been credited with '
             '$_amt on '
-            r'(?<date>\d{1,2}-[A-Za-z]{3}-\d{2,4})(?:\.?\s*Info:\s*(?<payee>.+?)\.(?:\s|$))?',
+            r'(?<date>\d{1,2}-[A-Za-z]{3}-\d{2,4})(?:.*?Info:\s*(?<payee>.+?)\s*\.(?:\s|$))?',
+        payeeFrom: (m) => EmailAlertParser._iciciInfoName(m.namedGroup('payee')),
+      ),
+      // Real (alert@icicibank.com, Dec 2022): "A purchase of INR 3,310.00 has
+      //  been made using your Debit Card linked to ICICI Bank Account XX503
+      //  on 22-Dec-22. Info: VPS*NANDAS .The available balance in your
+      //  account is INR …"
+      _EmailTemplate(
+        'Debit card',
+        TransactionType.debit,
+        r'A purchase of '
+            '$_amt has been made using your Debit Card linked to ICICI Bank '
+            r'Account X*(?<acct>\d{3,6}) on (?<date>\d{1,2}-[A-Za-z]{3}-\d{2,4})'
+            r'(?:.*?Info:\s*(?<payee>.+?)\s*\.(?:\s|The\b|$))?',
         payeeFrom: (m) => EmailAlertParser._iciciInfoName(m.namedGroup('payee')),
       ),
       // "You have made an online IMPS payment of Rs. 1,500.00 towards RAVI
@@ -723,6 +747,8 @@ class EmailAlertParser {
             r'(?<amount>[\d,]+(?:\.\d+)?) Last 4 Digit of Card X*(?<acct>\d{4}) '
             r'Transaction Type PURCHASE',
       ),
+      // Real (neftinfo.itps@alerts.sbi.co.in, May 2023), the colons often
+      // with no space after them:
       // "Your account has been credited for NEFT received as per the details
       //  given below Credited to Your A/c: XX9999 Amount: INR 12,345.00 UTR
       //  No.: SAMP1234A5678901 Date: 15/01/2026 Sent by: Mr SAMPLE SENDER
@@ -730,10 +756,10 @@ class EmailAlertParser {
       _EmailTemplate(
         'Deposit',
         TransactionType.credit,
-        r'credited for NEFT received.*?Credited to Your A/c: X*(?<acct>\d{4}) '
-            r'Amount: (?:Rs\.?|INR)\s*(?<amount>[\d,]+(?:\.\d+)?)'
-            r'.*?Date: (?<date>\d{2}/\d{2}/\d{4})'
-            r'(?:.*?Sent by: (?<payee>.+?) Sender Bank IFSC)?',
+        r'credited for NEFT received.*?Credited to Your A/c:\s*X*(?<acct>\d{4})'
+            r'\.?\s*Amount:\s*(?:Rs\.?|INR)\s*(?<amount>[\d,]+(?:\.\d+)?)'
+            r'.*?Date:\s*(?<date>\d{2}/\d{2}/\d{4})'
+            r'(?:.*?Sent by:\s*(?<payee>.+?)\s*Sender Bank IFSC)?',
       ),
     ],
     // SBI Card. PUBLIC, as above.
@@ -788,8 +814,9 @@ class EmailAlertParser {
 
   static String? _upiRefIn(String body) => RegExp(
         r'(?:UPI transaction reference (?:no\.?:?|number is)|UPI Reference No\.?:?'
-        // ICICI's narration: "Info: UPI/633712345678/NAME/…"
-        r'|\bUPI[/:-])'
+        // ICICI's narration: "Info: UPI/633712345678/NAME/…", also with the
+        // payment kind first: "UPI/P2A/730609020693/…".
+        r'|\bUPI[/:-](?:P2[AM][/:-])?)'
         r'\s*(\d{12})',
         caseSensitive: false,
       ).firstMatch(body)?.group(1);
@@ -800,7 +827,8 @@ class EmailAlertParser {
   /// anything else is read as a narration.
   static String? _iciciInfoName(String? info) {
     if (info == null || info.trim().isEmpty) return null;
-    final upi = RegExp(r'^UPI[/-]\d{6,}[/-]([^/]+)', caseSensitive: false)
+    final upi = RegExp(r'^UPI[/-](?:P2[AM][/-])?\d{6,}[/-]([^/]+)',
+            caseSensitive: false)
         .firstMatch(info.trim());
     if (upi != null) {
       final name = upi.group(1)!.trim();
@@ -809,6 +837,14 @@ class EmailAlertParser {
     if (RegExp(r'Int\.?\s*Pd', caseSensitive: false).hasMatch(info)) {
       return 'Interest';
     }
+    // "BIL*001582495861", "BIL/ONL/…": a bill paid from the account.
+    if (RegExp(r'^BIL\b|^BIL[*/]', caseSensitive: false).hasMatch(info.trim())) {
+      return 'Bill payment';
+    }
+    // A card terminal's code before the merchant: "VPS*NANDAS",
+    // "IPS*SWIGGY".
+    final card = RegExp(r'^[A-Z]{2,4}\*\s*(.+)$').firstMatch(info.trim());
+    if (card != null) return _cleanPayee(card.group(1));
     final name = _narrationName(info);
     return name == null ? null : _cleanPayee(name);
   }
