@@ -125,6 +125,23 @@ class EmailAlertParser {
       alertMailbox: RegExp(
           r'^(?!e?-?statements?\b)(?!.*(?:offer|newsletter|marketing|promo))'),
     ),
+    // SBI and SBI Card (a separate company, its own domain). Both file under
+    // "State Bank of India", as their SMS do. Mailboxes as for ICICI: all but
+    // statements and offers.
+    _EmailBank(
+      id: 'SBI',
+      name: 'State Bank of India',
+      domains: ['sbi.co.in', 'sbi.bank.in'],
+      alertMailbox: RegExp(
+          r'^(?!e?-?statements?\b)(?!.*(?:offer|newsletter|marketing|promo))'),
+    ),
+    _EmailBank(
+      id: 'SBI Card',
+      name: 'State Bank of India',
+      domains: ['sbicard.com'],
+      alertMailbox: RegExp(
+          r'^(?!e?-?statements?\b)(?!.*(?:offer|newsletter|marketing|promo))'),
+    ),
     _EmailBank(
       id: 'AU',
       name: 'AU Small Finance Bank',
@@ -685,6 +702,64 @@ class EmailAlertParser {
         r'payment of '
             '$_amt towards (?<payee>.+?), with Standing Instruction \\w+, on '
             r'(?<date>\d{1,2}/\d{1,2}/\d{4})',
+      ),
+    ],
+    // State Bank of India. PUBLIC (see above), from anonymised alerts. SBI
+    // emails no UPI payment yet; RBI makes it email every electronic
+    // transaction from 1 Jan 2027, and the first real one decides that
+    // template. Samples: sbi_public_alerts.json.
+    'SBI': [
+      // A debit-card purchase: the bank's "Transaction Alert" table, flat.
+      // "…using your SBI Debit Card… Terminal Owner Name AMAZON Terminal Id
+      //  ABC00000 Date & Time Jan 15, 2026, 15:58 Transaction Number …
+      //  Amount (INR) 1234.00 Last 4 Digit of Card X0000 Transaction Type
+      //  PURCHASE"
+      _EmailTemplate(
+        'Debit card',
+        TransactionType.debit,
+        r'using your SBI Debit Card.*?Terminal Owner Name (?<payee>.+?) '
+            r'Terminal Id.*?Date & Time (?<date>[A-Za-z]{3,9} \d{1,2},? \d{4}),? '
+            r'(?<time>\d{1,2}:\d{2}(?::\d{2})?).*?Amount \(INR\) '
+            r'(?<amount>[\d,]+(?:\.\d+)?) Last 4 Digit of Card X*(?<acct>\d{4}) '
+            r'Transaction Type PURCHASE',
+      ),
+      // "Your account has been credited for NEFT received as per the details
+      //  given below Credited to Your A/c: XX9999 Amount: INR 12,345.00 UTR
+      //  No.: SAMP1234A5678901 Date: 15/01/2026 Sent by: Mr SAMPLE SENDER
+      //  Sender Bank IFSC: SAMP0001234"
+      _EmailTemplate(
+        'Deposit',
+        TransactionType.credit,
+        r'credited for NEFT received.*?Credited to Your A/c: X*(?<acct>\d{4}) '
+            r'Amount: (?:Rs\.?|INR)\s*(?<amount>[\d,]+(?:\.\d+)?)'
+            r'.*?Date: (?<date>\d{2}/\d{2}/\d{4})'
+            r'(?:.*?Sent by: (?<payee>.+?) Sender Bank IFSC)?',
+      ),
+    ],
+    // SBI Card. PUBLIC, as above.
+    'SBI Card': [
+      // "Rs.1,500.00 spent on your SBI Credit Card ending 1234 at SWIGGY on
+      //  15/01/26."
+      _EmailTemplate(
+        'Credit card',
+        TransactionType.debit,
+        '$_amt spent on your SBI Credit Card ending (?<acct>\\d{4}) at '
+            r'(?<payee>.+?) on (?<date>\d{2}/\d{2}/\d{2,4})',
+      ),
+      // "Transaction of Rs.200.00 at NETFLIX against E-mandate (SiHub ID -
+      //  ABC123DEF4) registered by you at merchant has been debited to your
+      //  SBI Credit Card ending 5678 on 15-01-26."
+      _EmailTemplate(
+        'Card mandate',
+        TransactionType.debit,
+        'Transaction of $_amt at (?<payee>.+?) against E-mandate'
+            r'.*?debited to your SBI Credit Card ending (?<acct>\d{4}) on '
+            r'(?<date>\d{2}-\d{2}-\d{2,4})',
+      ),
+      // Paying the card bill (BillDesk's acknowledgement) — not income.
+      _EmailTemplate.skip(
+        'card bill payment',
+        r'Payment\s+Amount\s*\(Rs\s*Ps\)',
       ),
     ],
     // AU Small Finance Bank credit card; real emails in

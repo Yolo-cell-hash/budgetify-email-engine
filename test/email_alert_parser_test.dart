@@ -33,6 +33,8 @@ void main() {
     ('hdfc_public_alerts.json', 'HDFC', 'HDFC Bank'),
     // ICICI, known only from public, anonymised alerts so far.
     ('icici_public_alerts.json', 'ICICI', 'ICICI Bank'),
+    // SBI and SBI Card, known only from public, anonymised alerts so far.
+    ('sbi_public_alerts.json', 'SBI', 'State Bank of India'),
     ('au_alerts.json', 'AU', 'AU Small Finance Bank'),
   ];
   for (final (file, bankId, bankName) in corpora) {
@@ -83,7 +85,9 @@ void main() {
             // bank-email provenance line, and an EMAIL: sender that still
             // files under HDFC Bank.
             expect(t.reviewReasons, isNull);
-            expect(t.parseSource, startsWith('$bankId email · '));
+            // "SBI email · …", or for SBI Card's own mail "SBI Card email · …".
+            expect(t.parseSource, startsWith(bankId));
+            expect(t.parseSource, contains(' email · '));
             expect(EmailAlertParser.isEmailSender(t.sender), isTrue);
             expect(BankDirectory.forSender(t.sender).name, bankName);
             // Only the alert paragraph is stored — never the footer.

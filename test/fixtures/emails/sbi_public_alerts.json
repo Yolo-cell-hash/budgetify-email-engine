@@ -1,0 +1,96 @@
+{
+  "_about": [
+    "SBI and SBI Card alert shapes known only from public, anonymised alerts (github.com/akhilnarang/bank-email-parser, parsers/sbi.py, checked 2026-12-02). Names, amounts, accounts and references are invented in the same shape; sender mailboxes are assumed.",
+    "SBI sends no UPI alert email yet. RBI's directions make it email every electronic transaction from 1 Jan 2027; the first real one decides the UPI template. Every template these pin is marked PUBLIC in EmailAlertParser.",
+    "`expected` works as in hdfc_alerts.json."
+  ],
+  "samples": [
+    {
+      "id": "sbi_debit_card_purchase",
+      "from": "donotreply.sbiatm@alerts.sbi.co.in",
+      "subject": "(not given in the source)",
+      "body": "Dear Customer, Thank you for using your SBI Debit Card for the transaction below. Terminal Owner Name AMAZON PAY INDIA Terminal Id ABC00000 Date & Time Dec 05, 2026, 15:58 Transaction Number 000000000000 Amount (INR) 1234.00 Last 4 Digit of Card X4321 Transaction Type PURCHASE Channel ECOM City Mumbai Location AMAZON PAY INDIA",
+      "expected": {
+        "kind": "txn",
+        "type": "debit",
+        "amount": 1234.0,
+        "account": "XX4321",
+        "payee": "Amazon",
+        "date": "2026-12-05",
+        "time": "15:58:00"
+      }
+    },
+    {
+      "id": "sbi_neft_credit",
+      "from": "alerts@sbi.co.in",
+      "subject": "(not given in the source)",
+      "body": "Dear Customer, Your account has been credited for NEFT received as per the details given below Credited to Your A/c: XX9999 Amount: INR 12,345.00 UTR No.: SAMP1234A5678901 Date: 05/12/2026 Sent by: Mr RAMESH PATIL Sender Bank IFSC: SAMP0001234",
+      "expected": {
+        "kind": "txn",
+        "type": "credit",
+        "amount": 12345.0,
+        "account": "XX9999",
+        "payee": "Ramesh Patil",
+        "date": "2026-12-05"
+      }
+    },
+    {
+      "id": "sbicard_spend",
+      "from": "onlinesbicard@sbicard.com",
+      "subject": "(not given in the source)",
+      "body": "Dear Cardholder, Rs.1,500.00 spent on your SBI Credit Card ending 1234 at SWIGGY on 05/12/26. Trxn. not done by you? Report at https://sbicard.com/Dispute",
+      "expected": {
+        "kind": "txn",
+        "type": "debit",
+        "amount": 1500.0,
+        "account": "XX1234",
+        "payee": "Swiggy",
+        "date": "2026-12-05"
+      }
+    },
+    {
+      "id": "sbicard_emandate",
+      "from": "onlinesbicard@sbicard.com",
+      "subject": "(not given in the source)",
+      "body": "Dear Cardholder, Transaction of Rs.199.00 at NETFLIX against E-mandate (SiHub ID - ABC123DEF4) registered by you at merchant has been debited to your SBI Credit Card ending 5678 on 05-12-26.",
+      "expected": {
+        "kind": "txn",
+        "type": "debit",
+        "amount": 199.0,
+        "account": "XX5678",
+        "payee": "Netflix",
+        "date": "2026-12-05"
+      }
+    },
+    {
+      "id": "ignore_sbicard_bill_paid",
+      "from": "payments@sbicard.com",
+      "subject": "(not given in the source)",
+      "body": "Dear Cardholder, Card No : xxxx xxxx xxxx 1234 Payment Amount (Rs Ps) : 5,000.00 Payment Date : 05th Dec 2026 Transaction Identification Number : ABC123",
+      "expected": {
+        "kind": "ignore",
+        "why": "the user paying their own card bill"
+      }
+    },
+    {
+      "id": "ignore_sbicard_si_declined",
+      "from": "onlinesbicard@sbicard.com",
+      "subject": "(not given in the source)",
+      "body": "Dear Cardholder, Standing Instruction (SI) transaction of Rs.199.00 on your SBI Credit Card ending 5678 at merchant NETFLIX on date 05-12-26 has been declined basis RBI guidelines.",
+      "expected": {
+        "kind": "ignore",
+        "why": "declined, no money moved"
+      }
+    },
+    {
+      "id": "ignore_sbi_offer",
+      "from": "offers@sbi.co.in",
+      "subject": "(not given in the source)",
+      "body": "Dear Customer, Get 10% cashback up to Rs 500 when you shop with your SBI Debit Card this festive season.",
+      "expected": {
+        "kind": "ignore",
+        "why": "marketing"
+      }
+    }
+  ]
+}
