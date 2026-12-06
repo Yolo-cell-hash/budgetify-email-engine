@@ -1,0 +1,170 @@
+{
+  "_about": [
+    "ICICI Bank alert shapes known only from public, anonymised alerts: github.com/akhilnarang/bank-email-parser (MIT, parsers/icici.py, checked 2026-12-02) and the two samples that used to sit in other_banks.json. Names, amounts, accounts and references here are invented in the same shape; sender addresses other than credit_cards@/cards@icicibank.com are assumed.",
+    "ICICI began moving some alerts from SMS to email on 2026-12-06 (reported by the developer). Every template these pin is marked PUBLIC in EmailAlertParser; when a real ICICI email arrives, add it here (or to a real-alerts file) and correct the template if it differs.",
+    "`expected` works as in hdfc_alerts.json."
+  ],
+  "samples": [
+    {
+      "id": "icici_account_upi_debit",
+      "from": "alert@icicibank.com",
+      "subject": "(not given in the source)",
+      "body": "Dear Customer, Your ICICI Bank Account XX214 has been debited with INR 450.00 on 06-Dec-26. Info: UPI/633712345678/SRI SAI TIFFINS/paytmqr5abc@ptys. The Available Balance is INR 12,345.67.",
+      "expected": {
+        "kind": "txn",
+        "type": "debit",
+        "amount": 450.0,
+        "account": "XX214",
+        "payee": "Sri Sai Tiffins",
+        "date": "2026-12-06",
+        "ref": "633712345678"
+      }
+    },
+    {
+      "id": "icici_account_upi_credit",
+      "from": "alert@icici.bank.in",
+      "subject": "(not given in the source)",
+      "body": "Dear Customer, Your ICICI Bank Account XX214 has been credited with INR 2,000.00 on 05-Dec-26. Info: UPI/633698765432/PRIYA DESAI/priya.desai@okhdfcbank.",
+      "expected": {
+        "kind": "txn",
+        "type": "credit",
+        "amount": 2000.0,
+        "account": "XX214",
+        "payee": "Priya Desai",
+        "date": "2026-12-05",
+        "ref": "633698765432"
+      }
+    },
+    {
+      "id": "icici_account_interest",
+      "from": "alert@icicibank.com",
+      "subject": "(not given in the source)",
+      "body": "Dear Customer, Your ICICI Bank Account XX214 has been credited with INR 91 on 30-Jun-26. Info: XX214:Int.Pd:30-03-2026 to 29-06-2026.",
+      "expected": {
+        "kind": "txn",
+        "type": "credit",
+        "amount": 91.0,
+        "account": "XX214",
+        "payee": "Interest",
+        "date": "2026-06-30"
+      }
+    },
+    {
+      "id": "icici_imps_payment",
+      "from": "alert@icicibank.com",
+      "subject": "(not given in the source)",
+      "body": "Dear Customer, You have made an online IMPS payment of Rs. 1,500.00 towards RAVI KUMAR on Dec 06, 2026 at 10:15 hours from your ICICI Bank Savings Account XXXX1234. The Transaction ID is 633700001111.",
+      "expected": {
+        "kind": "txn",
+        "type": "debit",
+        "amount": 1500.0,
+        "account": "XX1234",
+        "payee": "Ravi Kumar",
+        "date": "2026-12-06",
+        "time": "10:15:00"
+      }
+    },
+    {
+      "id": "icici_fund_transfer",
+      "from": "alert@icicibank.com",
+      "subject": "(not given in the source)",
+      "body": "Dear Customer, You have made an online ICICI fund transfer payment of Rs. 500.00 towards PRIYA DESAI from your ICICI Bank Savings Account XXXX1234 on Dec 06, 2026 at 10:15 pm. The Transaction ID is FT0000123.",
+      "expected": {
+        "kind": "txn",
+        "type": "debit",
+        "amount": 500.0,
+        "account": "XX1234",
+        "payee": "Priya Desai",
+        "date": "2026-12-06",
+        "time": "22:15:00"
+      }
+    },
+    {
+      "id": "icici_net_banking",
+      "from": "alert@icicibank.com",
+      "subject": "(not given in the source)",
+      "body": "Dear Customer, You have made an online payment of INR 2,340.00 towards BESCOM from your Account XX214 on 06-Dec-26 at 23:02 hours. The Transaction ID is 9988776655.",
+      "expected": {
+        "kind": "txn",
+        "type": "debit",
+        "amount": 2340.0,
+        "account": "XX214",
+        "payee": "BESCOM",
+        "date": "2026-12-06",
+        "time": "23:02:00"
+      }
+    },
+    {
+      "id": "icici_cc_refund",
+      "from": "credit_cards@icicibank.com",
+      "subject": "(not given in the source)",
+      "body": "Dear Customer, We have received merchant credit refund on your ICICI Bank Credit Card XX3210 for INR 499.00 on Dec 05, 2026 from MYNTRA.",
+      "expected": {
+        "kind": "txn",
+        "type": "credit",
+        "amount": 499.0,
+        "account": "XX3210",
+        "payee": "MYNTRA",
+        "date": "2026-12-05"
+      }
+    },
+    {
+      "id": "ignore_icici_cc_bill_paid_upi",
+      "from": "credit_cards@icicibank.com",
+      "subject": "(not given in the source)",
+      "body": "Dear Customer, Payment of INR 5,000.00 towards ICICI Bank Credit Card XX3210 has been received through UPI on Dec 05, 2026.",
+      "expected": {
+        "kind": "ignore",
+        "why": "the user paying their own card bill; the money left an account they own"
+      }
+    },
+    {
+      "id": "ignore_icici_cc_bill_paid",
+      "from": "credit_cards@icicibank.com",
+      "subject": "(not given in the source)",
+      "body": "Dear Customer, We have received payment of INR 5,000.00 on your ICICI Bank Credit Card account XXXX XXXX XXXX 3210 on 05-Dec-2026.",
+      "expected": {
+        "kind": "ignore",
+        "why": "card bill payment"
+      }
+    },
+    {
+      "id": "ignore_icici_offer",
+      "from": "offers@icicibank.com",
+      "subject": "(not given in the source)",
+      "body": "Dear Customer, Get INR 500 off when you pay with your ICICI Bank Credit Card on Myntra this weekend.",
+      "expected": {
+        "kind": "ignore",
+        "why": "marketing mailbox, and no alert sentence"
+      }
+    },
+    {
+      "id": "icici_cc_spend",
+      "from": "credit_cards@icicibank.com",
+      "subject": "Transaction alert for your ICICI Bank Credit Card",
+      "body": "Your ICICI Bank Credit Card XX3210 has been used for a transaction of INR 127.00 on Mar 23, 2023 at 12:40:41. Info: LINGAM VEGETABLES. The Available Credit Limit on your card is INR 1,50,321.18",
+      "expected": {
+        "kind": "txn",
+        "type": "debit",
+        "amount": 127.0,
+        "account": "XX3210",
+        "payee": "LINGAM VEGETABLES",
+        "date": "2023-03-23",
+        "time": "12:40:41"
+      }
+    },
+    {
+      "id": "icici_cc_standing_instruction",
+      "from": "cards@icicibank.com",
+      "subject": "(not given in the source)",
+      "body": "payment of INR 2130.30 towards Amazon, with Standing Instruction WMSVxAF024, on 19/01/2026",
+      "expected": {
+        "kind": "txn",
+        "type": "debit",
+        "amount": 2130.3,
+        "payee": "Amazon",
+        "date": "2026-01-19"
+      }
+    }
+  ]
+}

@@ -115,6 +115,17 @@ class EmailAlertParser {
       alertMailbox: RegExp(r'^alerts$'),
     ),
     _EmailBank(
+      id: 'ICICI',
+      name: 'ICICI Bank',
+      domains: ['icicibank.com', 'icici.bank.in'],
+      // Alerts come from several mailboxes (credit_cards@, cards@, and others
+      // not yet seen in a real inbox), so this lists only what to keep OUT:
+      // statements and offers. A non-alert email from a kept mailbox still
+      // has to match one of ICICI's exact alert sentences to count.
+      alertMailbox: RegExp(
+          r'^(?!e?-?statements?\b)(?!.*(?:offer|newsletter|marketing|promo))'),
+    ),
+    _EmailBank(
       id: 'AU',
       name: 'AU Small Finance Bank',
       domains: ['aubank.in', 'au.bank.in'],
@@ -357,6 +368,10 @@ class EmailAlertParser {
 
   static const String _amt = r'(?:Rs\.?|INR)\s*(?:INR\s*)?(?<amount>[\d,]+(?:\.\d+)?)';
 
+  /// ICICI writes dates two ways: "Dec 06, 2026" and "06-Dec-26".
+  static const String _iciciDate =
+      r'(?<date>[A-Za-z]{3,9} \d{1,2},? \d{4}|\d{1,2}-[A-Za-z]{3}-\d{2,4})';
+
   /// Per-bank email templates, tried in order on the one-line alert text.
   /// Each comes from a real email in test/fixtures/emails/hdfc_alerts.json,
   /// except those marked PUBLIC: HDFC shapes the developer's mailbox has
@@ -576,6 +591,102 @@ class EmailAlertParser {
             r'(?<date>\d{2}-\d{2}-\d{4}) (?<time>\d{2}:\d{2}:\d{2})',
       ),
     ],
+    // ICICI Bank. Every template here is PUBLIC (see above): ICICI started
+    // moving alerts to email-only on 6 Dec 2026 and no real ICICI email has
+    // reached the developer yet. Samples: icici_public_alerts.json.
+    'ICICI': [
+      // "Your ICICI Bank Account XX214 has been debited with INR 450.00 on
+      //  06-Dec-26. Info: UPI/633712345678/SRI SAI TIFFINS/…" — and credited.
+      _EmailTemplate(
+        'Account debit',
+        TransactionType.debit,
+        r'Your ICICI Bank Account X*(?<acct>\d{3,4}) has been debited with '
+            '$_amt on '
+            r'(?<date>\d{1,2}-[A-Za-z]{3}-\d{2,4})(?:\.?\s*Info:\s*(?<payee>.+?)\.(?:\s|$))?',
+        payeeFrom: (m) => EmailAlertParser._iciciInfoName(m.namedGroup('payee')),
+      ),
+      _EmailTemplate(
+        'Account credit',
+        TransactionType.credit,
+        r'Your ICICI Bank Account X*(?<acct>\d{3,4}) has been credited with '
+            '$_amt on '
+            r'(?<date>\d{1,2}-[A-Za-z]{3}-\d{2,4})(?:\.?\s*Info:\s*(?<payee>.+?)\.(?:\s|$))?',
+        payeeFrom: (m) => EmailAlertParser._iciciInfoName(m.namedGroup('payee')),
+      ),
+      // "You have made an online IMPS payment of Rs. 1,500.00 towards RAVI
+      //  KUMAR on Dec 06, 2026 at 10:15 hours from your ICICI Bank Savings
+      //  Account XXXX1234. The Transaction ID is …" (also NEFT, RTGS).
+      _EmailTemplate(
+        'Transfer',
+        TransactionType.debit,
+        r'You have made an online (?:IMPS|NEFT|RTGS) payment of '
+            '$_amt towards (?<payee>.+?) on $_iciciDate at '
+            r'(?<time>\d{1,2}:\d{2}(?::\d{2})?)(?:\s*hours)? from your ICICI '
+            r'Bank \w+ Account X*(?<acct>\d{3,4})',
+      ),
+      // "You have made an online ICICI fund transfer payment of Rs. 500.00
+      //  towards PRIYA DESAI from your ICICI Bank Savings Account XXXX1234 on
+      //  Dec 06, 2026 at 10:15 am."
+      _EmailTemplate(
+        'Transfer',
+        TransactionType.debit,
+        r'You have made an online ICICI fund transfer payment of '
+            '$_amt towards (?<payee>.+?) from your ICICI Bank \\w+ Account '
+            r'X*(?<acct>\d{3,4}) on '
+            '$_iciciDate at '
+            r'(?<time>\d{1,2}:\d{2}(?::\d{2})?(?:\s*[ap]\.?m\.?)?)',
+      ),
+      // Net banking: "You have made an online payment of INR 2,340.00 towards
+      //  BESCOM from your Account XX214 on Dec 06, 2026 at 23:02 hours."
+      _EmailTemplate(
+        'Net banking',
+        TransactionType.debit,
+        r'You have made an online payment of '
+            '$_amt towards (?<payee>.+?) from your Account '
+            r'X*(?<acct>\d{3,4}) on '
+            '$_iciciDate at '
+            r'(?<time>\d{1,2}:\d{2}(?::\d{2})?)',
+      ),
+      // "Your ICICI Bank Credit Card XX3210 has been used for a transaction
+      //  of INR 127.00 on Mar 23, 2023 at 12:40:41. Info: LINGAM VEGETABLES."
+      _EmailTemplate(
+        'Credit card',
+        TransactionType.debit,
+        r'Your ICICI Bank Credit Card X*(?<acct>\d{4}) has been used for a '
+            'transaction of $_amt on $_iciciDate at '
+            r'(?<time>\d{1,2}:\d{2}:\d{2})\.\s*Info:\s*(?<payee>.+?)'
+            r'(?:\.\s+(?:The|In case|Available)|\.?\s*$)',
+      ),
+      // "We have received merchant credit refund on your ICICI Bank Credit
+      //  Card XX3210 for INR 499.00 on Dec 06, 2026 from MYNTRA."
+      _EmailTemplate(
+        'Credit card refund',
+        TransactionType.credit,
+        r'merchant credit refund on your ICICI Bank Credit Card '
+            r'X*(?<acct>\d{4}) for '
+            '$_amt on $_iciciDate from (?<payee>.+?)\\.',
+        category: 'Refund',
+      ),
+      // The user paying their own card bill — not income, as for AU:
+      // "Payment of INR 5,000.00 towards ICICI Bank Credit Card XX3210 has
+      //  been received through UPI…" / "We have received payment of INR …
+      //  on your ICICI Bank Credit Card account …".
+      _EmailTemplate.skip(
+        'card bill payment',
+        r'Payment of (?:Rs\.?|INR)\s*[\d,]+(?:\.\d+)? towards ICICI Bank Credit '
+            r'Card|received payment of (?:Rs\.?|INR)\s*[\d,]+(?:\.\d+)? on your '
+            r'ICICI Bank Credit Card',
+      ),
+      // A standing instruction on the card: "payment of INR 2130.30 towards
+      //  Amazon, with Standing Instruction WMSVxAF024, on 19/01/2026".
+      _EmailTemplate(
+        'Standing instruction',
+        TransactionType.debit,
+        r'payment of '
+            '$_amt towards (?<payee>.+?), with Standing Instruction \\w+, on '
+            r'(?<date>\d{1,2}/\d{1,2}/\d{4})',
+      ),
+    ],
     // AU Small Finance Bank credit card; real emails in
     // test/fixtures/emails/au_alerts.json.
     'AU': [
@@ -601,19 +712,45 @@ class EmailAlertParser {
   };
 
   static String? _upiRefIn(String body) => RegExp(
-        r'(?:UPI transaction reference (?:no\.?:?|number is)|UPI Reference No\.?:?)'
+        r'(?:UPI transaction reference (?:no\.?:?|number is)|UPI Reference No\.?:?'
+        // ICICI's narration: "Info: UPI/633712345678/NAME/…"
+        r'|\bUPI[/:-])'
         r'\s*(\d{12})',
         caseSensitive: false,
       ).firstMatch(body)?.group(1);
 
+  /// The payee in an ICICI account alert's "Info:" narration.
+  /// "UPI/633712345678/SRI SAI TIFFINS/…" → the name after the reference
+  /// (a VPA there names its local part); "XX214:Int.Pd:…" → "Interest";
+  /// anything else is read as a narration.
+  static String? _iciciInfoName(String? info) {
+    if (info == null || info.trim().isEmpty) return null;
+    final upi = RegExp(r'^UPI[/-]\d{6,}[/-]([^/]+)', caseSensitive: false)
+        .firstMatch(info.trim());
+    if (upi != null) {
+      final name = upi.group(1)!.trim();
+      return name.contains('@') ? _vpaName(name) : _cleanPayee(name);
+    }
+    if (RegExp(r'Int\.?\s*Pd', caseSensitive: false).hasMatch(info)) {
+      return 'Interest';
+    }
+    final name = _narrationName(info);
+    return name == null ? null : _cleanPayee(name);
+  }
+
   // ── Field readers ───────────────────────────────────────────────────────
+
+  /// "December", "Dec", "dec" → "DEC".
+  static String _monthKey(String word) =>
+      word.length < 3 ? word.toUpperCase() : word.substring(0, 3).toUpperCase();
 
   static const Map<String, int> _months = {
     'JAN': 1, 'FEB': 2, 'MAR': 3, 'APR': 4, 'MAY': 5, 'JUN': 6,
     'JUL': 7, 'AUG': 8, 'SEP': 9, 'OCT': 10, 'NOV': 11, 'DEC': 12,
   };
 
-  /// "23-11-26", "16-NOV-2026", "27 Nov, 2026", "25-09-2026" → that day.
+  /// "23-11-26", "16-NOV-2026", "27 Nov, 2026", "25-09-2026", and ICICI's
+  /// month-first "Dec 06, 2026" → that day.
   static DateTime? _readDate(String raw) {
     final parts = raw
         .replaceAll(',', ' ')
@@ -621,9 +758,14 @@ class EmailAlertParser {
         .where((p) => p.isNotEmpty)
         .toList();
     if (parts.length != 3) return null;
+    if (int.tryParse(parts[0]) == null &&
+        _months.containsKey(_monthKey(parts[0])) &&
+        int.tryParse(parts[1]) != null) {
+      parts.insert(0, parts.removeAt(1));
+    }
+    parts[1] = int.tryParse(parts[1]) != null ? parts[1] : _monthKey(parts[1]);
     final day = int.tryParse(parts[0]);
-    final month =
-        int.tryParse(parts[1]) ?? _months[parts[1].toUpperCase()];
+    final month = int.tryParse(parts[1]) ?? _months[parts[1]];
     var year = int.tryParse(parts[2]);
     if (day == null || month == null || year == null) return null;
     if (year < 100) year += 2000;
@@ -639,8 +781,9 @@ class EmailAlertParser {
     final day = date == null ? null : _readDate(date);
     if (day == null) return receivedAt;
     if (time != null) {
-      // "17:24:30", or a 12-hour "08:11:33 am" / "02:42:33 pm".
-      final m = RegExp(r'(\d{1,2}):(\d{2}):(\d{2})\s*([ap])?',
+      // "17:24:30", a 12-hour "08:11:33 am" / "02:42:33 pm", or ICICI's
+      // minutes-only "23:02" / "10:15 am".
+      final m = RegExp(r'(\d{1,2}):(\d{2})(?::(\d{2}))?\s*([ap])?',
               caseSensitive: false)
           .firstMatch(time);
       if (m != null) {
@@ -649,7 +792,7 @@ class EmailAlertParser {
         if (half == 'p' && hour < 12) hour += 12;
         if (half == 'a' && hour == 12) hour = 0;
         return DateTime(day.year, day.month, day.day, hour,
-            int.parse(m.group(2)!), int.parse(m.group(3)!));
+            int.parse(m.group(2)!), int.parse(m.group(3) ?? '0'));
       }
     }
     return DateTime(day.year, day.month, day.day, receivedAt.hour,
@@ -736,7 +879,7 @@ class _EmailTemplate {
 
   /// Builds the payee from the match when no single group holds a name
   /// ("RTGS to A/c XX7848").
-  final String Function(RegExpMatch m)? payeeFrom;
+  final String? Function(RegExpMatch m)? payeeFrom;
 
   _EmailTemplate(
     this.rail,

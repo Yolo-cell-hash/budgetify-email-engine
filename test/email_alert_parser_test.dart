@@ -31,6 +31,8 @@ void main() {
     ('hdfc_alerts.json', 'HDFC', 'HDFC Bank'),
     // HDFC shapes known only from public, anonymised alerts.
     ('hdfc_public_alerts.json', 'HDFC', 'HDFC Bank'),
+    // ICICI, known only from public, anonymised alerts so far.
+    ('icici_public_alerts.json', 'ICICI', 'ICICI Bank'),
     ('au_alerts.json', 'AU', 'AU Small Finance Bank'),
   ];
   for (final (file, bankId, bankName) in corpora) {
