@@ -607,6 +607,76 @@ void main() {
     });
   });
 
+  group('Amex and U.S. Bank', () {
+    String passFor(String domain) => _gmailPass
+        .replaceAll('hdfcbank.bank.in', domain);
+
+    test('Amex: only the alert address is trusted', () {
+      expect(
+        EmailAlertParser.isTrusted(
+            'AmericanExpress@welcome.americanexpress.com',
+            passFor('welcome.americanexpress.com')),
+        isTrue,
+      );
+      for (final address in [
+        // Amex's own offer domains, and look-alikes.
+        'americanexpress@email.americanexpress.com',
+        'americanexpress@response.americanexpress.com',
+        'offers@welcome.americanexpress.com',
+        'americanexpress@welcome.americanexpress.com.example.com',
+        'americanexpress@welcome-americanexpress.com',
+      ]) {
+        final domain = address.split('@').last;
+        expect(EmailAlertParser.isTrusted(address, passFor(domain)), isFalse,
+            reason: address);
+      }
+      expect(
+        BankDirectory.forSender(
+                'EMAIL:americanexpress@welcome.americanexpress.com')
+            .name,
+        'American Express',
+      );
+    });
+
+    test('Amex: the alert threshold is never read as the purchase', () {
+      final t = EmailAlertParser.parseText(
+        from: 'AmericanExpress@welcome.americanexpress.com',
+        text: 'Account Ending: 61009 Dear ALEX, As you requested, we\'re '
+            'letting you know that this purchase was more than \$2,000.00. '
+            'You can change the dollar amount of these large purchase '
+            'notifications online. HILTON GARDEN INN \$2,318.44* '
+            'Fri, Dec 04, 2026',
+        receivedAt: received,
+        books: AppCurrency.usd,
+      ).transaction!;
+      expect(t.amount, 2318.44);
+      expect(t.accountInfo, 'XX61009');
+      expect(t.merchantName?.toLowerCase(), contains('hilton'));
+    });
+
+    test('U.S. Bank: an alert that names no merchant is kept, not guessed',
+        () {
+      final r = EmailAlertParser.parseText(
+        from: 'usbank@notifications.usbank.com',
+        text: 'A debit of \$45.00 posted to your credit card account.',
+        receivedAt: received,
+        books: AppCurrency.usd,
+      );
+      expect(r.transaction, isNull);
+      expect(r.skipped, 'no template');
+      expect(
+        EmailAlertParser.isTrusted('usbank@notifications.usbank.com',
+            passFor('notifications.usbank.com')),
+        isTrue,
+      );
+      expect(
+        EmailAlertParser.isTrusted(
+            'usbank@usbank.com', passFor('usbank.com')),
+        isFalse,
+      );
+    });
+  });
+
   group("books' currency", () {
     const chase = 'no.reply.alerts@chase.com';
     const chaseAlert = r'You made a $9.50 transaction Account Chase Freedom '
@@ -647,7 +717,15 @@ void main() {
         'Citi',
         'Capital One',
         'Discover',
+        'Amex',
+        'U.S. Bank',
       ]);
+      // Only the alert subdomains: Amex's marketing domains are never read.
+      expect(
+          dollars,
+          containsAll(
+              ['welcome.americanexpress.com', 'notifications.usbank.com']));
+      expect(dollars, isNot(contains('americanexpress.com')));
       // No bank reads pounds yet: the Gmail card is not offered there.
       expect(EmailAlertParser.searchDomainsFor(AppCurrency.gbp), isEmpty);
       expect(EmailAlertParser.readsFor(AppCurrency.gbp), isFalse);

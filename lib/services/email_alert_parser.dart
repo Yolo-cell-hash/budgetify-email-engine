@@ -273,7 +273,8 @@ class EmailAlertParser {
     // The largest US consumer banks by assets (FDIC data, Oct 2026) whose
     // alert wording is published. Senders as the banks send them (Skwad's
     // and Bankless Budget's setup guides, 2026); every domain publishes
-    // DMARC p=reject except Discover (quarantine). Every template is PUBLIC,
+    // DMARC p=reject except Discover and U.S. Bank's notifications.
+    // subdomain (quarantine). Every template is PUBLIC,
     // so every row goes to the review queue until a real email confirms it.
     // Mail no template fits is kept and read again when one ships.
     _EmailBank(
@@ -322,6 +323,28 @@ class EmailAlertParser {
       name: 'Discover',
       domains: ['discover.com'], // discover@services.
       alertMailbox: _notStatementsOrOffers,
+      confirmed: false,
+      currency: AppCurrency.usd,
+    ),
+    // Amex sends its "Large Purchase Approved" alerts from the address its
+    // own marketing uses, AmericanExpress@welcome.americanexpress.com, so
+    // only that subdomain is trusted or searched: its other mail domains
+    // (email., response., member. …) carry nothing but offers.
+    _EmailBank(
+      id: 'Amex',
+      name: 'American Express',
+      domains: ['welcome.americanexpress.com'],
+      alertMailbox: RegExp(r'^americanexpress$'),
+      confirmed: false,
+      currency: AppCurrency.usd,
+    ),
+    // U.S. Bank's alerts come from usbank@notifications.usbank.com, a
+    // subdomain with its own DMARC record (p=quarantine).
+    _EmailBank(
+      id: 'U.S. Bank',
+      name: 'U.S. Bank',
+      domains: ['notifications.usbank.com'],
+      alertMailbox: RegExp(r'^usbank$'),
       confirmed: false,
       currency: AppCurrency.usd,
     ),
@@ -397,10 +420,10 @@ class EmailAlertParser {
   /// ([_banks]), and Gmail must have checked it: [authenticationResults] has
   /// to be Gmail's own header ("mx.google.com; …") saying `dmarc=pass` for
   /// the From domain. Every bank listed publishes DMARC (p=reject, or
-  /// p=quarantine for NKGSB and Discover), so mail that only pretends to be
-  /// from one fails that check and never gets this far. Quarantined fakes
-  /// can still reach the mailbox's spam folder; `dmarc=fail` refuses them
-  /// here all the same.
+  /// p=quarantine for NKGSB, Discover and U.S. Bank's alert subdomain), so
+  /// mail that only pretends to be from one fails that check and never gets
+  /// this far. Quarantined fakes can still reach the mailbox's spam folder;
+  /// `dmarc=fail` refuses them here all the same.
   ///
   /// Only Gmail's header counts. A sender can put any Authentication-Results
   /// line of its own into a message; the mail reader must pass the one Gmail
@@ -552,7 +575,9 @@ class EmailAlertParser {
     // Chase's line after the alert table.
     r'|You are receiving this alert because'
     // Capital One's note on pending authorizations, after the sentence.
-    r"|Note: You'll receive this notification",
+    r"|Note: You'll receive this notification"
+    // Amex's footnote to the starred amount, after the date.
+    r'|\*?\s*The amount above may not reflect the final amount',
     caseSensitive: false,
   );
 
@@ -561,7 +586,10 @@ class EmailAlertParser {
   /// collapsed. Works on [htmlToText] output and on already-flat text.
   static String alertText(String text) {
     var body = text;
-    final start = RegExp(r'\bDear\b').firstMatch(body);
+    // Amex prints the card ("Account Ending: 51006") above the greeting;
+    // whichever comes first starts the alert.
+    final start =
+        RegExp(r'\bDear\b|\bAccount Ending: ?\d{5}\b').firstMatch(body);
     if (start != null) body = body.substring(start.start);
     final end = _footer.firstMatch(body);
     if (end != null) body = body.substring(0, end.start);
@@ -1578,6 +1606,41 @@ class EmailAlertParser {
             '$_usd'
             r'\s*Date:\s*'
             '$_usDate',
+        payeeFrom: (m) => EmailAlertParser._usPayee(m.namedGroup('payee')),
+      ),
+    ],
+    'Amex': [
+      // "Large Purchase Approved" (a real alert forwarded as text, Sep 2026,
+      //  in a public test file; the same layout in a printed one, Nov 2025):
+      //  "Account Ending: 51006 There was a large purchase on your Card Dear
+      //  …, As you requested, we're letting you know that this purchase was
+      //  more than $1.00. You can change the dollar amount of these large
+      //  purchase notifications online. ISLAND PACKERS $144.00* Sun, Sep 27,
+      //  2026". The $1.00 is the person's alert threshold, not the purchase:
+      //  the purchase is the figure with the footnote star. The card number
+      //  has five digits and comes before the greeting (see alertText).
+      _EmailTemplate(
+        'Card purchase',
+        TransactionType.debit,
+        r'(?:Account Ending: ?(?<acct>\d{4,5})\b.*?)?'
+            r'letting you know that this purchase was more than \$[\d,.]+'
+            r'.*?large purchase notifications online\.?\W*'
+            r'(?<payee>.+?)\s*\$\s*(?<amount>\d[\d,]*\.\d{2})\s*\*\s*'
+            r'(?:[A-Za-z]{3},\s*)?'
+            '$_usDate',
+        payeeFrom: (m) => EmailAlertParser._usPayee(m.namedGroup('payee')),
+      ),
+    ],
+    'U.S. Bank': [
+      // Known only from one person's working parser (2025), which reads
+      //  "charged $12.34 at MERCHANT. A…" out of these alerts; the sentence
+      //  around it is not published, so neither card digits nor a date are
+      //  read (the row keeps the mailbox's clock). An alert that names no
+      //  merchant does not fit and is kept for a later reader.
+      _EmailTemplate(
+        'Card purchase',
+        TransactionType.debit,
+        r'\bcharged \$(?<amount>\d[\d,]*\.\d{2})\s*at (?<payee>.+?)\.(?:\s|$)',
         payeeFrom: (m) => EmailAlertParser._usPayee(m.namedGroup('payee')),
       ),
     ],

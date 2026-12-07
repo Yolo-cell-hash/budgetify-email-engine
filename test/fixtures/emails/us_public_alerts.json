@@ -1,7 +1,7 @@
 {
   "_about": [
     "US bank purchase alerts, known only from PUBLIC samples: each keeps the bank's wording and layout, with the merchant, amount, card digits and date replaced by invented ones in the same shape. Read only into dollar books (EmailAlertParser: every US bank is AppCurrency.usd and confirmed: false, so every row goes to the review queue).",
-    "Sources (docs/email-alert-formats.md, US section): Chase's current alert from joncallahan.com 'Budgeting with ChatGPT' (Apr 2023) and banklessbudget.com (Oct 2026), the same layout; Capital One's sentence as 2025 phishing write-ups copy it (pcrisk.com, itfunk.org); the older Chase, Bank of America, Wells Fargo, Citi and Discover wording from github.com/bradymholt/bank-alerts-to-ynab parser.js comments (2018). Senders from Skwad's popular-institutions guide and Bankless Budget's bank guides (2026).",
+    "Sources (docs/email-alert-formats.md, US section): Chase's current alert from joncallahan.com 'Budgeting with ChatGPT' (Apr 2023) and banklessbudget.com (Oct 2026), the same layout; Capital One's sentence as 2025 phishing write-ups copy it (pcrisk.com, itfunk.org); the older Chase, Bank of America, Wells Fargo, Citi and Discover wording from github.com/bradymholt/bank-alerts-to-ynab parser.js comments (2018). Amex's 'Large Purchase Approved' layout from a real alert forwarded as text in github.com/Teptnologic/BudgetAlert test/parser.test.ts (Sep 2026), matching a printed one in a public meeting packet (ameliawalkcdd.com, Nov 2025); the second Amex sample keeps that forward's plain-text bold stars and a curly apostrophe. U.S. Bank: only 'charged $<amount> at <merchant>. A' is known (github.com/jeffreyfjohnson/gas-finance-tracker parsers/usbank.js, 2025); every other word of that sample is a placeholder. Senders from Skwad's popular-institutions guide and Bankless Budget's bank guides (2026).",
     "`body` is the alert as text, the way htmlToText lays out a label/value table (a blank line between cells). `utc` is the instant a zoned time ('ET', 'EDT') must come to, whatever the test machine's zone; a sample without one keeps the mailbox's clock time on the alert's date. `bank` / `bankName` are the bank id the row's provenance starts with and the name it files under (Citi files as 'Citibank', BankDirectory's spelling)."
   ],
   "samples": [
@@ -131,6 +131,54 @@
         "account": null,
         "payee": "Target",
         "date": "2026-11-27"
+      }
+    },
+    {
+      "id": "amex_large_purchase",
+      "from": "AmericanExpress@welcome.americanexpress.com",
+      "subject": "Large Purchase Approved",
+      "body": "See the details about this purchase\n\nALEX RIVERA\n\nAccount Ending: 71004\n\nThere was a large purchase on your Card\n\nDear ALEX RIVERA,\n\nAs you requested, we're letting you know that this purchase was more than\n$1.00.\n\nYou can change the dollar amount\nof these large purchase notifications online.\n\nBLUE BOTTLE COFFEE\n\n$18.75*\n\nThu, Nov 26, 2026\n\n*The amount above may not reflect the final amount as some merchants issue\na pre-authorization charge\n\nYou can track this spending charge online\nand be notified when the final amount is posted to your account.",
+      "expected": {
+        "kind": "txn",
+        "bank": "Amex",
+        "bankName": "American Express",
+        "type": "debit",
+        "amount": 18.75,
+        "account": "XX71004",
+        "payee": "Blue Bottle",
+        "date": "2026-11-26"
+      }
+    },
+    {
+      "id": "amex_large_purchase_plain_text_threshold_500",
+      "from": "AmericanExpress@welcome.americanexpress.com",
+      "subject": "Large Purchase Approved",
+      "body": "See the details about this purchase\n\n*ALEX RIVERA*\n\nAccount Ending: 71004\n\n*There was a large purchase on your Card*\n\nDear ALEX RIVERA,\n\nAs you requested, we’re letting you know that this purchase was more than\n$500.00.\n\nYou can* change the dollar amount\n*of these large purchase notifications online.\n\nDELTA AIR LINES\n\n$1,240.60*\n\nMon, Nov 30, 2026\n\n*The amount above may not reflect the final amount as some merchants issue\na pre-authorization charge",
+      "expected": {
+        "kind": "txn",
+        "bank": "Amex",
+        "bankName": "American Express",
+        "type": "debit",
+        "amount": 1240.6,
+        "account": "XX71004",
+        "payee": "Delta",
+        "date": "2026-11-30"
+      }
+    },
+    {
+      "id": "us_bank_charge",
+      "from": "usbank@notifications.usbank.com",
+      "subject": "U.S. Bank transaction alert",
+      "body": "Your U.S. Bank credit card was charged $27.40 at CHEVRON 0204512. A placeholder sentence follows here.",
+      "expected": {
+        "kind": "txn",
+        "bank": "U.S. Bank",
+        "bankName": "U.S. Bank",
+        "type": "debit",
+        "amount": 27.4,
+        "account": null,
+        "payee": "Chevron",
+        "date": "2026-11-28"
       }
     }
   ]
