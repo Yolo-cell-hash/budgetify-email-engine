@@ -2,6 +2,7 @@ import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../l10n/money.dart';
 import '../models/transaction_model.dart';
 import 'app_events.dart';
 import 'database_service.dart';
@@ -61,7 +62,9 @@ class GmailSyncResult {
 
 /// Reads bank alert emails from the connected Gmail account into
 /// transactions — the channel that still carries UPI payments of ₹500 or
-/// less after HDFC stops sending SMS for them (1 Jan 2027).
+/// less after HDFC stops sending SMS for them (1 Jan 2027). For dollar books
+/// it reads US banks' purchase alerts instead: which banks are searched
+/// follows the books' currency (EmailAlertParser.searchDomainsFor).
 ///
 /// Everything happens on the phone: the app asks Google for the person's
 /// own mail and parses it here. Nothing is sent to any server of ours, and
@@ -99,7 +102,7 @@ class GmailSyncService {
         _now = now ?? DateTime.now,
         _parse = parse ?? EmailAlertParser.parse,
         _signature = readerSignature ?? EmailAlertParser.signature,
-        _domains = searchDomains ?? EmailAlertParser.searchDomains;
+        _domainsOverride = searchDomains;
 
   static final GmailSyncService instance = GmailSyncService();
 
@@ -127,7 +130,12 @@ class GmailSyncService {
   /// need a reader that learns something between two syncs.
   final EmailAlertResult Function(EmailAlert alert) _parse;
   final String _signature;
-  final List<String> _domains;
+
+  /// The bank domains to search, for tests; otherwise those of the banks
+  /// read for the books' currency, worked out at each sync
+  /// ([EmailAlertParser.searchDomainsFor]) so a change of currency is
+  /// followed without a restart.
+  final List<String>? _domainsOverride;
 
   static const String _accountKey = 'gmail_sync_account';
   static const String _watermarkKey = 'gmail_sync_watermark_ms';
@@ -295,6 +303,13 @@ class GmailSyncService {
     }
     if (token == null) return _lapsed();
 
+    // The books' currency decides which banks are read (an Indian bank's
+    // rupees must never land in dollar books). The background isolate has
+    // no AppPreferences, so read it from storage here, every time.
+    final books = await Money.load();
+    final domains = _domainsOverride ?? EmailAlertParser.searchDomainsFor(books);
+    if (domains.isEmpty) return const GmailSyncResult();
+
     final prefs = await SharedPreferences.getInstance();
     final now = _now();
     final watermarkMs = prefs.getInt(_watermarkKey);
@@ -318,7 +333,7 @@ class GmailSyncService {
     final covered =
         (prefs.getStringList(_domainsKey) ?? const <String>[]).toSet();
     final uncovered = [
-      for (final d in _domains)
+      for (final d in domains)
         if (!covered.contains(d)) d,
     ];
     final unread = _loadUnread(prefs);
@@ -334,7 +349,7 @@ class GmailSyncService {
       final gmail = GmailClient(client, token);
       // New mail first: it is what the person is waiting for.
       final fresh =
-          await _listNew(gmail, buildQuery(after, _domains), seen, maxPerSync);
+          await _listNew(gmail, buildQuery(after, domains), seen, maxPerSync);
       var budget = maxPerSync - fresh.ids.length;
 
       // Emails an older reader could not read, if this one is different.
@@ -414,7 +429,7 @@ class GmailSyncService {
     }
 
     await _remember(prefs, seen, newlySeen, newest, unread);
-    if (domainsDone) await prefs.setStringList(_domainsKey, _domains);
+    if (domainsDone) await prefs.setStringList(_domainsKey, domains);
     await prefs.setInt(_lastRunKey, now.millisecondsSinceEpoch);
     await prefs.remove(_needsReconnectKey);
     if (stored.isNotEmpty) notifyAppDataChanged();

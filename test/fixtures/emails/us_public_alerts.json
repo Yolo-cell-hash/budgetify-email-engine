@@ -1,0 +1,137 @@
+{
+  "_about": [
+    "US bank purchase alerts, known only from PUBLIC samples: each keeps the bank's wording and layout, with the merchant, amount, card digits and date replaced by invented ones in the same shape. Read only into dollar books (EmailAlertParser: every US bank is AppCurrency.usd and confirmed: false, so every row goes to the review queue).",
+    "Sources (docs/email-alert-formats.md, US section): Chase's current alert from joncallahan.com 'Budgeting with ChatGPT' (Apr 2023) and banklessbudget.com (Oct 2026), the same layout; Capital One's sentence as 2025 phishing write-ups copy it (pcrisk.com, itfunk.org); the older Chase, Bank of America, Wells Fargo, Citi and Discover wording from github.com/bradymholt/bank-alerts-to-ynab parser.js comments (2018). Senders from Skwad's popular-institutions guide and Bankless Budget's bank guides (2026).",
+    "`body` is the alert as text, the way htmlToText lays out a label/value table (a blank line between cells). `utc` is the instant a zoned time ('ET', 'EDT') must come to, whatever the test machine's zone; a sample without one keeps the mailbox's clock time on the alert's date. `bank` / `bankName` are the bank id the row's provenance starts with and the name it files under (Citi files as 'Citibank', BankDirectory's spelling)."
+  ],
+  "samples": [
+    {
+      "id": "chase_card_purchase",
+      "from": "no.reply.alerts@chase.com",
+      "subject": "Your $23.47 transaction with TST* BLUE HERON CAFE",
+      "body": "Transaction alert\n\nYou made a $23.47 transaction\n\nAccount\n\nChase Sapphire Preferred (...4417)\n\nDate\n\nNov 18, 2026 at 12:41 PM ET\n\nMerchant\n\nTST* BLUE HERON CAFE\n\nAmount\n\n$23.47\n\nYou are receiving this alert because your transaction was more than the $0.00 level you set. You can see all of your transactions on the Chase Mobile app or chase.com.",
+      "expected": {
+        "kind": "txn",
+        "bank": "Chase",
+        "bankName": "Chase",
+        "type": "debit",
+        "amount": 23.47,
+        "account": "XX4417",
+        "payee": "Blue Heron Cafe",
+        "utc": "2026-11-18T17:41:00Z"
+      }
+    },
+    {
+      "id": "chase_credit_charge_older",
+      "from": "no.reply.alerts@chase.com",
+      "subject": "Your Single Transaction Alert from Chase",
+      "body": "This is an Alert to help you manage your credit card account ending in 8812.\n\nAs you requested, we are notifying you of any charges over the amount of ($USD) 0.00, as specified in your Alert settings.\nA charge of ($USD) 18.62 at Corner Bakery Cafe has been authorized on 07/02/2026 4:04:23 PM EDT.",
+      "expected": {
+        "kind": "txn",
+        "bank": "Chase",
+        "bankName": "Chase",
+        "type": "debit",
+        "amount": 18.62,
+        "account": "XX8812",
+        "payee": "Corner Bakery",
+        "utc": "2026-07-02T20:04:23Z"
+      }
+    },
+    {
+      "id": "chase_debit_card_older",
+      "from": "no.reply.alerts@chase.com",
+      "subject": "Your Debit Card Transaction",
+      "body": "This is an Alert to help manage your account ending in 3390.\n\nA $42.10 debit card transaction to WHOLEFDS MKT 10345 on 03/14/2026 6:15:12 PM EDT exceeded your $0.00 set Alert limit.",
+      "expected": {
+        "kind": "txn",
+        "bank": "Chase",
+        "bankName": "Chase",
+        "type": "debit",
+        "amount": 42.10,
+        "account": "XX3390",
+        "payee": "Whole Foods",
+        "utc": "2026-03-14T22:15:12Z"
+      }
+    },
+    {
+      "id": "bofa_credit_card",
+      "from": "onlinebanking@ealerts.bankofamerica.com",
+      "subject": "Credit card transaction exceeds alert limit you set",
+      "body": "Hi, ALEX, a credit card transaction was made above your chosen alert limit\n\nAmount: $56.20\nCredit card: Bank of America Customized Cash Rewards Visa Signature ending in - 6021\nWhere: at SHELL OIL 57444 AUSTIN TX\nType: RETAIL\nTransaction date: November 21, 2026",
+      "expected": {
+        "kind": "txn",
+        "bank": "Bank of America",
+        "bankName": "Bank of America",
+        "type": "debit",
+        "amount": 56.20,
+        "account": "XX6021",
+        "payee": "Shell",
+        "date": "2026-11-21"
+      }
+    },
+    {
+      "id": "wells_fargo_credit_card",
+      "from": "alerts@notify.wellsfargo.com",
+      "subject": "Wells Fargo card purchase",
+      "body": "*Credit card* XXXX-XXXX-XXXX-7705\n\n*Purchase amount* 31.85 USD\n\n*Purchase location* at TRADER JOE S #552 in SEATTLE USA\n\n*Date* 11/09/2026",
+      "expected": {
+        "kind": "txn",
+        "bank": "Wells Fargo",
+        "bankName": "Wells Fargo",
+        "type": "debit",
+        "amount": 31.85,
+        "account": "XX7705",
+        "payee": "Trader Joe",
+        "date": "2026-11-09"
+      }
+    },
+    {
+      "id": "citi_card",
+      "from": "alerts@info6.citi.com",
+      "subject": "Citi Alert: A $12.75 transaction was made",
+      "body": "Account #: XXXX2290 $12.75 at CHIPOTLE 2210 DENVER US on 11/30/2026, 11:40 AM ET exceeds the $0.00 transaction amount you've specified.",
+      "expected": {
+        "kind": "txn",
+        "bank": "Citi",
+        "bankName": "Citibank",
+        "type": "debit",
+        "amount": 12.75,
+        "account": "XX2290",
+        "payee": "Chipotle",
+        "utc": "2026-11-30T16:40:00Z"
+      }
+    },
+    {
+      "id": "capital_one_purchase",
+      "from": "capitalone@notification.capitalone.com",
+      "subject": "A new transaction was charged to your account",
+      "body": "As requested, we're notifying you that on December 02, 2026, at DELTA AIR LINES, a pending authorization or purchase in the amount of $418.30 was placed or charged on your Capital One VENTURE account.\n\nNote: You'll receive this notification for both purchases and pending authorizations, such as car rentals, hotel reservations and gas purchases, even if an actual transaction hasn't taken place.",
+      "expected": {
+        "kind": "txn",
+        "bank": "Capital One",
+        "bankName": "Capital One",
+        "type": "debit",
+        "amount": 418.30,
+        "account": null,
+        "payee": "Delta",
+        "date": "2026-12-02"
+      }
+    },
+    {
+      "id": "discover_card",
+      "from": "discover@services.discover.com",
+      "subject": "Transaction Alert",
+      "body": "As you requested, we are notifying you that your Discover card purchase or cash advance exceeds the\n\namount you have set\n\nMerchant: TARGET T-1427\n\nAmount: $64.99\n\nDate: November 27, 2026\n\nWasn't you? Call us immediately at 1-800-DISCOVER",
+      "expected": {
+        "kind": "txn",
+        "bank": "Discover",
+        "bankName": "Discover",
+        "type": "debit",
+        "amount": 64.99,
+        "account": null,
+        "payee": "Target",
+        "date": "2026-11-27"
+      }
+    }
+  ]
+}

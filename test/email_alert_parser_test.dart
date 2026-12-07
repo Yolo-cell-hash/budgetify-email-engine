@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:budget_tracker/l10n/money.dart';
 import 'package:budget_tracker/models/transaction_model.dart';
 import 'package:budget_tracker/services/bank_directory.dart';
 import 'package:budget_tracker/services/email_alert_parser.dart';
@@ -26,28 +27,40 @@ void main() {
   final samples = (fixture['samples'] as List).cast<Map<String, dynamic>>();
   final received = DateTime(2026, 11, 28, 9, 15);
 
-  // Every real alert corpus, with the bank its rows must file under, and
+  // Every real alert corpus, with the bank its rows must file under,
   // whether its rows are read by a template no real email has confirmed
-  // (so each goes to the review queue). A sample can override that with
-  // `"unconfirmed"` in its `expected`.
+  // (so each goes to the review queue), and the books' currency it is read
+  // into. A sample can override the confirmation with `"unconfirmed"`, and
+  // the bank with `"bank"` / `"bankName"`, in its `expected`.
   const corpora = [
-    ('hdfc_alerts.json', 'HDFC', 'HDFC Bank', false),
+    ('hdfc_alerts.json', 'HDFC', 'HDFC Bank', false, AppCurrency.inr),
     // HDFC shapes known only from public, anonymised alerts.
-    ('hdfc_public_alerts.json', 'HDFC', 'HDFC Bank', true),
+    ('hdfc_public_alerts.json', 'HDFC', 'HDFC Bank', true, AppCurrency.inr),
     // ICICI, known only from public, anonymised alerts so far.
-    ('icici_public_alerts.json', 'ICICI', 'ICICI Bank', true),
+    ('icici_public_alerts.json', 'ICICI', 'ICICI Bank', true, AppCurrency.inr),
     // SBI and SBI Card, known only from public, anonymised alerts so far.
-    ('sbi_public_alerts.json', 'SBI', 'State Bank of India', true),
-    ('au_alerts.json', 'AU', 'AU Small Finance Bank', false),
-    ('saraswat_alerts.json', 'Saraswat', 'Saraswat Co-operative Bank', false),
+    ('sbi_public_alerts.json', 'SBI', 'State Bank of India', true,
+        AppCurrency.inr),
+    ('au_alerts.json', 'AU', 'AU Small Finance Bank', false, AppCurrency.inr),
+    ('saraswat_alerts.json', 'Saraswat', 'Saraswat Co-operative Bank', false,
+        AppCurrency.inr),
     // The 2026-12-07 batch, every one known only from public alerts.
-    ('axis_public_alerts.json', 'Axis', 'Axis Bank', true),
-    ('kotak_public_alerts.json', 'Kotak', 'Kotak Mahindra Bank', true),
-    ('indusind_public_alerts.json', 'IndusInd', 'IndusInd Bank', true),
-    ('yes_public_alerts.json', 'YES', 'YES Bank', true),
-    ('idfc_public_alerts.json', 'IDFC', 'IDFC FIRST Bank', true),
+    ('axis_public_alerts.json', 'Axis', 'Axis Bank', true, AppCurrency.inr),
+    ('kotak_public_alerts.json', 'Kotak', 'Kotak Mahindra Bank', true,
+        AppCurrency.inr),
+    ('indusind_public_alerts.json', 'IndusInd', 'IndusInd Bank', true,
+        AppCurrency.inr),
+    ('yes_public_alerts.json', 'YES', 'YES Bank', true, AppCurrency.inr),
+    ('idfc_public_alerts.json', 'IDFC', 'IDFC FIRST Bank', true,
+        AppCurrency.inr),
+    ('nkgsb_alerts.json', 'NKGSB', 'NKGSB Co-operative Bank', false,
+        AppCurrency.inr),
+    // US banks, every one known only from public alerts and read into
+    // dollar books only. Each sample names its own bank.
+    ('us_public_alerts.json', '', '', true, AppCurrency.usd),
   ];
-  for (final (file, bankId, bankName, publicOnly) in corpora) {
+  for (final (file, corpusBankId, corpusBankName, publicOnly, books)
+      in corpora) {
     group('every real alert in $file', () {
       final corpus = ((jsonDecode(
         File('test/fixtures/emails/$file').readAsStringSync(),
@@ -55,6 +68,8 @@ void main() {
           .cast<Map<String, dynamic>>();
       for (final s in corpus) {
         final expected = s['expected'] as Map<String, dynamic>;
+        final bankId = (expected['bank'] as String?) ?? corpusBankId;
+        final bankName = (expected['bankName'] as String?) ?? corpusBankName;
         for (final withFooter in [false, true]) {
           final label = '${s['id']}${withFooter ? ' (footer left in)' : ''}';
           test(label, () {
@@ -62,6 +77,7 @@ void main() {
               from: s['from'] as String,
               text: '${s['body']}${withFooter ? _footer : ''}',
               receivedAt: received,
+              books: books,
             );
             if (expected['kind'] == 'ignore') {
               expect(result.transaction, isNull,
@@ -78,11 +94,19 @@ void main() {
               contains((expected['payee'] as String).toLowerCase()),
             );
             expect(t.merchantName, isNot('Bank Charges'));
-            final date = DateTime.parse(expected['date'] as String);
-            expect(
-              DateTime(t.detectedAt.year, t.detectedAt.month, t.detectedAt.day),
-              date,
-            );
+            // A zoned time ("12:41 PM ET") is one instant, wherever the
+            // phone is; anything else is a local date.
+            if (expected['utc'] != null) {
+              expect(t.detectedAt.toUtc(),
+                  DateTime.parse(expected['utc'] as String));
+            } else {
+              final date = DateTime.parse(expected['date'] as String);
+              expect(
+                DateTime(
+                    t.detectedAt.year, t.detectedAt.month, t.detectedAt.day),
+                date,
+              );
+            }
             if (expected['time'] != null) {
               final hms = (expected['time'] as String).split(':').map(int.parse);
               expect(
@@ -523,6 +547,120 @@ void main() {
       ));
       expect(r.transaction, isNull);
       expect(r.skipped, 'untrusted sender');
+    });
+
+    test('NKGSB: alerts@ on either domain is trusted, look-alikes are not',
+        () {
+      for (final domain in ['nkgsb-bank.com', 'nkgsb.bank.in']) {
+        expect(EmailAlertParser.isTrusted('alerts@$domain', passFor(domain)),
+            isTrue,
+            reason: domain);
+      }
+      for (final address in [
+        'alerts@nkgsb-bank.com.example.com',
+        'alerts@nkgsbbank.com',
+        'noreply@nkgsb-bank.com',
+      ]) {
+        final domain = address.split('@').last;
+        expect(EmailAlertParser.isTrusted(address, passFor(domain)), isFalse,
+            reason: address);
+      }
+      // NKGSB publishes p=quarantine: a fake can reach spam, never the books.
+      expect(
+        EmailAlertParser.isTrusted('alerts@nkgsb-bank.com',
+            passFor('nkgsb-bank.com').replaceFirst('dmarc=pass', 'dmarc=fail')),
+        isFalse,
+      );
+      expect(BankDirectory.forSender('EMAIL:alerts@nkgsb-bank.com').name,
+          'NKGSB Co-operative Bank');
+    });
+
+    test('NKGSB: the alert ends at the balance, never the helpline', () {
+      final s = ((jsonDecode(File('test/fixtures/emails/nkgsb_alerts.json')
+              .readAsStringSync()) as Map<String, dynamic>)['samples'] as List)
+          .cast<Map<String, dynamic>>()
+          .first;
+      final t = EmailAlertParser.parseText(
+        from: s['from'] as String,
+        text: s['body'] as String,
+        receivedAt: received,
+      ).transaction!;
+      expect(t.message, endsWith('Clr bal Rs.9257.37.'));
+      expect(t.message, isNot(contains('18002671917')));
+    });
+
+    test('Chase, Citi and Capital One: a look-alike is refused', () {
+      for (final address in [
+        'no.reply.alerts@chase.com.example.com',
+        'alerts@citi-alerts.com',
+        'capitalone@capitalone-notification.com',
+      ]) {
+        final domain = address.split('@').last;
+        expect(EmailAlertParser.isTrusted(address, passFor(domain)), isFalse,
+            reason: address);
+      }
+      expect(
+        EmailAlertParser.isTrusted(
+            'no.reply.alerts@chase.com', passFor('chase.com')),
+        isTrue,
+      );
+    });
+  });
+
+  group("books' currency", () {
+    const chase = 'no.reply.alerts@chase.com';
+    const chaseAlert = r'You made a $9.50 transaction Account Chase Freedom '
+        r'(...1234) Date Jul 15, 2026 at 11:40 AM ET Merchant STARBUCKS '
+        r'Amount $9.50';
+    const nkgsbAlert = 'NKGSB a/c X024 is DEBITED INR 500.00 on 06-12-2026 '
+        'ATM 06-12-2026 202425 SRNABHYUDAY NAGAR.Clr bal is INR 9257.37.';
+
+    test('a US bank is never read into rupee books', () {
+      final r = EmailAlertParser.parseText(
+          from: chase, text: chaseAlert, receivedAt: received,
+          books: AppCurrency.inr);
+      expect(r.transaction, isNull);
+      expect(r.skipped, EmailAlertParser.otherCurrency);
+    });
+
+    test('an Indian bank is never read into dollar or pound books', () {
+      for (final books in [AppCurrency.usd, AppCurrency.gbp]) {
+        final r = EmailAlertParser.parseText(
+            from: 'alerts@nkgsb-bank.com', text: nkgsbAlert,
+            receivedAt: received, books: books);
+        expect(r.transaction, isNull, reason: books.code);
+        expect(r.skipped, EmailAlertParser.otherCurrency, reason: books.code);
+      }
+    });
+
+    test("only the books' banks are searched for", () {
+      final rupees = EmailAlertParser.searchDomainsFor(AppCurrency.inr);
+      final dollars = EmailAlertParser.searchDomainsFor(AppCurrency.usd);
+      expect(rupees, containsAll(['hdfcbank.bank.in', 'nkgsb-bank.com']));
+      expect(rupees, isNot(contains('chase.com')));
+      expect(dollars, containsAll(['chase.com', 'discover.com']));
+      expect(dollars, isNot(contains('hdfcbank.bank.in')));
+      expect(EmailAlertParser.bankIdsFor(AppCurrency.usd), [
+        'Chase',
+        'Bank of America',
+        'Wells Fargo',
+        'Citi',
+        'Capital One',
+        'Discover',
+      ]);
+      // No bank reads pounds yet: the Gmail card is not offered there.
+      expect(EmailAlertParser.searchDomainsFor(AppCurrency.gbp), isEmpty);
+      expect(EmailAlertParser.readsFor(AppCurrency.gbp), isFalse);
+      expect(EmailAlertParser.readsFor(AppCurrency.usd), isTrue);
+    });
+
+    test('"ET" in July is daylight time (UTC-4)', () {
+      final t = EmailAlertParser.parseText(
+          from: chase, text: chaseAlert, receivedAt: received,
+          books: AppCurrency.usd).transaction!;
+      expect(t.detectedAt.toUtc(), DateTime.utc(2026, 7, 15, 15, 40));
+      expect(t.merchantName, 'Starbucks');
+      expect(t.reviewReasons, ReviewReasons.unconfirmedFormat);
     });
   });
 }

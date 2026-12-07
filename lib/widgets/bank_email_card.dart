@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../l10n/l10n.dart';
+import '../l10n/money.dart';
 import '../providers/theme_provider.dart';
 import '../services/drive_backup_service.dart';
 import '../services/gmail_sync_service.dart';
@@ -181,9 +182,18 @@ class _BankEmailCardState extends State<BankEmailCard> {
           ),
           const SizedBox(height: 8),
           if (!connected) ...[
-            Text(l10n.bankEmailPitch, style: subtle),
+            // Rupee books read Indian banks; dollar books, US banks.
+            Text(
+                Money.indiaFeatures
+                    ? l10n.bankEmailPitch
+                    : l10n.bankEmailPitchUs,
+                style: subtle),
             const SizedBox(height: 4),
-            Text(l10n.bankEmailBanks, style: subtle),
+            Text(
+                Money.indiaFeatures
+                    ? l10n.bankEmailBanks
+                    : l10n.bankEmailBanksUs,
+                style: subtle),
           ] else ...[
             Text(
               l10n.bankEmailConnectedAs(
@@ -362,7 +372,11 @@ class _GmailDisclosureSheet extends StatelessWidget {
                   fontWeight: FontWeight.w700,
                   color: colors.text)),
           const SizedBox(height: 12),
-          point(Icons.mail_outline_rounded, l10n.bankEmailPitch),
+          point(
+              Icons.mail_outline_rounded,
+              Money.indiaFeatures
+                  ? l10n.bankEmailPitch
+                  : l10n.bankEmailPitchUs),
           point(Icons.search_rounded, l10n.gmailDisclosureWhat),
           point(Icons.lock_outline_rounded, l10n.gmailDisclosureNever,
               strong: true),

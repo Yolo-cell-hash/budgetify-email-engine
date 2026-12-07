@@ -1,4 +1,6 @@
+import '../l10n/money.dart';
 import '../models/transaction_model.dart';
+import 'global_merchants.dart';
 import 'sms_parser_service.dart';
 
 /// One bank alert email, as the mail reader hands it over.
@@ -114,8 +116,9 @@ class EmailAlertParser {
   /// A domain alone is still too wide — banks also mail job adverts, lead
   /// notices and statements from it — so each bank also says which mailboxes
   /// carry alerts. Add a bank only with real emails and templates for it.
-  /// The banks read, by id. Settings names every one of them
-  /// (AppStrings.bankEmailBanks); a test keeps the two in step.
+  /// The banks read, by id, whatever their currency. Settings names the
+  /// ones for the books' currency ([bankIdsFor]; AppStrings.bankEmailBanks
+  /// and bankEmailBanksUs); a test keeps them in step.
   static List<String> get bankIds => [for (final b in _banks) b.id];
 
   /// For a bank whose alert mailboxes aren't all known: every mailbox but
@@ -142,7 +145,8 @@ class EmailAlertParser {
   static final String signature = _fnv1a([
     '$_revision',
     for (final b in _banks)
-      '${b.id}|${b.domains.join(',')}|${b.alertMailbox.pattern}',
+      '${b.id}|${b.currency.code}|${b.domains.join(',')}|'
+          '${b.alertMailbox.pattern}',
     _footer.pattern,
     for (final (reason, rule) in _ignoreRules) '$reason|${rule.pattern}',
     for (final e in _templates.entries)
@@ -255,7 +259,89 @@ class EmailAlertParser {
       domains: ['saraswatbank.co.in', 'saraswat.bank.in'],
       alertMailbox: RegExp(r'alert'),
     ),
+    // NKGSB Co-operative Bank: alerts@nkgsb-bank.com (real emails, Dec
+    // 2026), and nkgsb.bank.in for when the mail moves. Both publish DMARC
+    // p=quarantine, not reject; trust still needs Gmail's dmarc=pass.
+    _EmailBank(
+      id: 'NKGSB',
+      name: 'NKGSB Co-operative Bank',
+      domains: ['nkgsb-bank.com', 'nkgsb.bank.in'],
+      alertMailbox: RegExp(r'alert'),
+    ),
+
+    // ── US banks (USD books only) ─────────────────────────────────────────
+    // The largest US consumer banks by assets (FDIC data, Oct 2026) whose
+    // alert wording is published. Senders as the banks send them (Skwad's
+    // and Bankless Budget's setup guides, 2026); every domain publishes
+    // DMARC p=reject except Discover (quarantine). Every template is PUBLIC,
+    // so every row goes to the review queue until a real email confirms it.
+    // Mail no template fits is kept and read again when one ships.
+    _EmailBank(
+      id: 'Chase',
+      name: 'Chase',
+      domains: ['chase.com'],
+      alertMailbox: RegExp(r'alert'), // no.reply.alerts@
+      confirmed: false,
+      currency: AppCurrency.usd,
+    ),
+    _EmailBank(
+      id: 'Bank of America',
+      name: 'Bank of America',
+      domains: ['bankofamerica.com'], // onlinebanking@ealerts.
+      alertMailbox: _notStatementsOrOffers,
+      confirmed: false,
+      currency: AppCurrency.usd,
+    ),
+    _EmailBank(
+      id: 'Wells Fargo',
+      name: 'Wells Fargo',
+      domains: ['wellsfargo.com'], // alerts@notify.
+      alertMailbox: RegExp(r'alert'),
+      confirmed: false,
+      currency: AppCurrency.usd,
+    ),
+    // Filed as "Citibank", the name BankDirectory gives Citi's mentions.
+    _EmailBank(
+      id: 'Citi',
+      name: 'Citibank',
+      domains: ['citi.com', 'citibank.com'], // alerts@info6.citi.com
+      alertMailbox: RegExp(r'alert'),
+      confirmed: false,
+      currency: AppCurrency.usd,
+    ),
+    _EmailBank(
+      id: 'Capital One',
+      name: 'Capital One',
+      domains: ['capitalone.com'], // capitalone@notification.
+      alertMailbox: _notStatementsOrOffers,
+      confirmed: false,
+      currency: AppCurrency.usd,
+    ),
+    _EmailBank(
+      id: 'Discover',
+      name: 'Discover',
+      domains: ['discover.com'], // discover@services.
+      alertMailbox: _notStatementsOrOffers,
+      confirmed: false,
+      currency: AppCurrency.usd,
+    ),
   ];
+
+  /// The banks read for books kept in [currency], by id. An Indian bank's
+  /// alerts are never read into dollar books, nor a US bank's into rupees.
+  static List<String> bankIdsFor(AppCurrency currency) => [
+        for (final b in _banks)
+          if (b.currency == currency) b.id,
+      ];
+
+  /// Whether any bank's alerts can be read into books kept in [currency]:
+  /// where the Gmail card is offered at all.
+  static bool readsFor(AppCurrency currency) =>
+      _banks.any((b) => b.currency == currency);
+
+  /// Skip reason for a trusted bank email in another currency than the
+  /// books'. Settled: the same email in the same books never reads.
+  static const String otherCurrency = 'other currency';
 
   static bool isEmailSender(String sender) =>
       sender.startsWith(senderPrefix);
@@ -268,10 +354,15 @@ class EmailAlertParser {
       ? sender.substring(senderPrefix.length)
       : sender;
 
-  /// Every domain a known bank sends alerts from — what a mailbox search
-  /// for alerts is limited to (GmailSyncService).
-  static List<String> get searchDomains =>
-      [for (final bank in _banks) ...bank.domains];
+  /// Every domain a bank read for the books' currency sends alerts from —
+  /// what a mailbox search for alerts is limited to (GmailSyncService).
+  static List<String> get searchDomains => searchDomainsFor(Money.currency);
+
+  /// [searchDomains] for books kept in [currency].
+  static List<String> searchDomainsFor(AppCurrency currency) => [
+        for (final bank in _banks)
+          if (bank.currency == currency) ...bank.domains,
+      ];
 
   /// The bank an alert address belongs to: its domain is one of the bank's
   /// (or a subdomain of one) and its mailbox is one the bank sends alerts
@@ -305,9 +396,11 @@ class EmailAlertParser {
   /// The address must be an alert mailbox on a known bank's domain
   /// ([_banks]), and Gmail must have checked it: [authenticationResults] has
   /// to be Gmail's own header ("mx.google.com; …") saying `dmarc=pass` for
-  /// the From domain. Every bank listed publishes DMARC p=reject, so mail
-  /// that only pretends to be from one fails that check and never gets this
-  /// far.
+  /// the From domain. Every bank listed publishes DMARC (p=reject, or
+  /// p=quarantine for NKGSB and Discover), so mail that only pretends to be
+  /// from one fails that check and never gets this far. Quarantined fakes
+  /// can still reach the mailbox's spam folder; `dmarc=fail` refuses them
+  /// here all the same.
   ///
   /// Only Gmail's header counts. A sender can put any Authentication-Results
   /// line of its own into a message; the mail reader must pass the one Gmail
@@ -328,8 +421,9 @@ class EmailAlertParser {
     return dmarc != null && dmarc.group(1)!.toLowerCase() == domain;
   }
 
-  /// Read one alert email.
-  static EmailAlertResult parse(EmailAlert alert) {
+  /// Read one alert email into books kept in [books] (the current books'
+  /// currency when null).
+  static EmailAlertResult parse(EmailAlert alert, {AppCurrency? books}) {
     if (!isTrusted(alert.from, alert.authenticationResults)) {
       return const EmailAlertResult.skip('untrusted sender');
     }
@@ -337,20 +431,27 @@ class EmailAlertParser {
       from: alert.from,
       text: htmlToText(alert.html),
       receivedAt: alert.receivedAt,
+      books: books,
     );
   }
 
   /// Read the text of an alert whose sender has ALREADY been checked with
   /// [isTrusted]. [text] may be the whole email as text; the alert paragraph
-  /// is cut out of it here.
+  /// is cut out of it here. A bank whose alerts are in another currency than
+  /// [books] (the current books' when null) is refused: see
+  /// [_EmailBank.currency].
   static EmailAlertResult parseText({
     required String from,
     required String text,
     required DateTime receivedAt,
+    AppCurrency? books,
   }) {
     final address = from.trim().toLowerCase();
     final bank = _bankFor(address);
     if (bank == null) return const EmailAlertResult.skip('untrusted sender');
+    if (bank.currency != (books ?? Money.currency)) {
+      return const EmailAlertResult.skip(otherCurrency);
+    }
 
     final body = alertText(text);
     if (body.isEmpty) return const EmailAlertResult.skip(noAlertText);
@@ -366,7 +467,7 @@ class EmailAlertParser {
       final skip = template.skipReason;
       if (skip != null) return EmailAlertResult.skip(skip);
       final built = template.build(match, body, sender, bank.id, receivedAt,
-          confirmedBank: bank.confirmed);
+          confirmedBank: bank.confirmed, currency: bank.currency);
       if (built != null) return built;
     }
 
@@ -444,7 +545,14 @@ class EmailAlertParser {
   static final RegExp _footer = RegExp(
     r'For more details on Service charges|©|\(c\)\s*HDFC Bank'
     // Saraswat's sign-off, before its helpdesk number.
-    r'|We advise that you keep this email',
+    r'|We advise that you keep this email'
+    // NKGSB's "Not You?Call 18002671917", right after the balance, and
+    // the quote mark some of its alerts open it with.
+    r'|"?\s*Not You\s*\?\s*Call'
+    // Chase's line after the alert table.
+    r'|You are receiving this alert because'
+    // Capital One's note on pending authorizations, after the sentence.
+    r"|Note: You'll receive this notification",
     caseSensitive: false,
   );
 
@@ -507,6 +615,22 @@ class EmailAlertParser {
   /// ICICI writes dates two ways: "Dec 06, 2026" and "06-Dec-26".
   static const String _iciciDate =
       r'(?<date>[A-Za-z]{3,9} \d{1,2},? \d{4}|\d{1,2}-[A-Za-z]{3}-\d{2,4})';
+
+  /// A US bank's dollars: "$64.18", "$1,250.00" and Chase's older "($USD)
+  /// 7.84". Wells Fargo's "24.23 USD" puts the code last; its template reads
+  /// that itself.
+  static const String _usd =
+      r'(?:\$|\(\$?USD\))\s*(?<amount>\d[\d,]*(?:\.\d{1,2})?)';
+
+  /// A US date: "Oct 14, 2026", "December 6, 2026", "08/29/2026" (month
+  /// first, read so by the bank's currency).
+  static const String _usDate =
+      r'(?<date>[A-Za-z]{3,9}\.? \d{1,2},? \d{4}|\d{1,2}/\d{1,2}/\d{4})';
+
+  /// A US clock time with the zone the bank wrote it in: "6:12 PM ET",
+  /// "4:04:23 PM EDT", "11:40 AM ET". [_when] turns it into the phone's time.
+  static const String _usTime =
+      r'(?<time>\d{1,2}:\d{2}(?::\d{2})?\s*[AP]\.?M\.?(?:\s*[ECMP][SD]?T)?)';
 
   /// Per-bank email templates, tried in order on the one-line alert text.
   /// Each comes from a real email in test/fixtures/emails/hdfc_alerts.json,
@@ -949,6 +1073,46 @@ class EmailAlertParser {
             EmailAlertParser._saraswatParticulars(m.namedGroup('payee')),
       ),
     ],
+    // NKGSB Co-operative Bank; real emails in
+    // test/fixtures/emails/nkgsb_alerts.json. One sentence, the narration
+    // after the date and the balance after it:
+    // "Sent Rs.210.00 from NKGSB Bank A/C X024 on 06-12-26
+    //  UPI/DEBIT/634038082808/7020166556@upi/Master HARSH.Clr bal Rs.9257.37."
+    // "NKGSB a/c X024 is DEBITED INR 10000.00 on 06-12-2026 ATM 06-12-2026
+    //  202425 SRNABHYUDAY NAGAR.Clr bal is INR 9257.37."
+    'NKGSB': [
+      _EmailTemplate(
+        'UPI debit',
+        TransactionType.debit,
+        'Sent $_amt from NKGSB Bank A/C X*(?<acct>\\d{3,6}) on $_nkgsbUpi',
+        payeeFrom: (m) =>
+            EmailAlertParser._nkgsbNarration(m.namedGroup('payee')),
+      ),
+      _EmailTemplate(
+        'UPI credit',
+        TransactionType.credit,
+        'Received $_amt in NKGSB Bank A/C X*(?<acct>\\d{3,6}) on $_nkgsbUpi',
+        payeeFrom: (m) =>
+            EmailAlertParser._nkgsbNarration(m.namedGroup('payee')),
+      ),
+      // Everything else on the account: an ATM withdrawal so far.
+      _EmailTemplate(
+        'Account debit',
+        TransactionType.debit,
+        'NKGSB a/c X*(?<acct>\\d{3,6}) is DEBITED $_amt on $_nkgsbNarrated',
+        payeeFrom: (m) =>
+            EmailAlertParser._nkgsbNarration(m.namedGroup('payee')),
+      ),
+      // Not seen yet: assumed to mirror the debit, so its rows go to review.
+      _EmailTemplate(
+        'Account credit',
+        TransactionType.credit,
+        'NKGSB a/c X*(?<acct>\\d{3,6}) is CREDITED $_amt on $_nkgsbNarrated',
+        payeeFrom: (m) =>
+            EmailAlertParser._nkgsbNarration(m.namedGroup('payee')),
+        confirmed: false,
+      ),
+    ],
     // ── Banks known only from public samples (2026-12-07) ────────────────
     // Every template below is PUBLIC: from github.com/akhilnarang/
     // bank-email-parser (MIT; anonymised real alerts in its tests) or from
@@ -1288,6 +1452,135 @@ class EmailAlertParser {
         r'Your beneficiary .+? has received (?:Rs\.?|INR|₹)',
       ),
     ],
+
+    // ── US banks (USD books only), every template PUBLIC ─────────────────
+    // Pinned by us_public_alerts.json, whose samples keep each bank's
+    // wording with invented merchants, amounts and card digits. Dates are
+    // month first; a time with a US zone ("ET") becomes the phone's time.
+    'Chase': [
+      // Today's alert, the same layout in public samples from Apr 2023 and
+      // Oct 2026: "You made a $64.18 transaction Account Chase Freedom
+      //  Unlimited Visa (...1234) Date Oct 14, 2026 at 6:12 PM ET Merchant
+      //  GREEN VALLEY MARKET Amount $64.18".
+      _EmailTemplate(
+        'Card purchase',
+        TransactionType.debit,
+        'You made an? $_usd transaction'
+            r'\s*Account\s*.+?\(\.{3}(?<acct>\d{4})\)\s*Date\s*'
+            '$_usDate at $_usTime'
+            r'\s*Merchant\s*(?<payee>.+?)\s*Amount\b',
+        payeeFrom: (m) => EmailAlertParser._usPayee(m.namedGroup('payee')),
+      ),
+      // The older wording (2018 samples): "…your credit card account ending
+      //  in 0000. … A charge of ($USD) 7.84 at Subway Restaurant has been
+      //  authorized on 08/29/2018 4:04:23 PM EDT."
+      _EmailTemplate(
+        'Card purchase',
+        TransactionType.debit,
+        r'account ending in (?<acct>\d{4})\b.*?A charge of '
+            '$_usd'
+            r' at (?<payee>.+?) has been authorized on '
+            '$_usDate $_usTime',
+        payeeFrom: (m) => EmailAlertParser._usPayee(m.namedGroup('payee')),
+      ),
+      // "…your account ending in 1234. A $0.75 debit card transaction to
+      //  SUBWAY RESTAURANT on 08/29/2018 4:05:01 PM EDT exceeded your $0.00
+      //  set Alert limit."
+      _EmailTemplate(
+        'Debit card',
+        TransactionType.debit,
+        r'account ending in (?<acct>\d{4})\b.*?\bA '
+            '$_usd'
+            r' debit card transaction to (?<payee>.+?) on '
+            '$_usDate $_usTime'
+            r'\s*exceeded',
+        payeeFrom: (m) => EmailAlertParser._usPayee(m.namedGroup('payee')),
+      ),
+    ],
+    'Bank of America': [
+      // "…a credit card transaction was made above your chosen alert limit
+      //  Amount: $29.53 Credit card: Bank of America Credit Visa ending in -
+      //  3273 Where: at SUPERS #240 SHERWOOD WI Type: RETAIL … Transaction
+      //  date: August 29, 2018". A debit card is assumed to say so.
+      _EmailTemplate(
+        'Card purchase',
+        TransactionType.debit,
+        r'(?:credit|debit) card transaction was made above your chosen alert '
+            r'limit\s*Amount:\s*'
+            '$_usd'
+            r'\s*(?:Credit|Debit) card:\s*.+? ending in\s*-?\s*(?<acct>\d{4})'
+            r'\s*Where:\s*(?:at\s+)?(?<payee>.+?)\s*Type:.*?Transaction date:\s*'
+            '$_usDate',
+        payeeFrom: (m) => EmailAlertParser._usPayee(m.namedGroup('payee')),
+      ),
+    ],
+    'Wells Fargo': [
+      // The older purchase alert (2018 sample): "Credit card
+      //  XXXX-XXXX-XXXX-1111 Purchase amount 24.23 USD Purchase location at
+      //  TRUE VALUE #0023 in DESTIN USA Date 08/30/2018". Skwad reports (Dec
+      //  2026) that today's alert names no merchant; it has no template yet.
+      _EmailTemplate(
+        'Credit card',
+        TransactionType.debit,
+        r'Credit card\W*(?:X{4}-){3}(?<acct>\d{4})\W*Purchase amount\W*\$?'
+            r'(?<amount>\d[\d,]*(?:\.\d{1,2})?)\s*USD\W*Purchase location\W*'
+            r'(?:at\s+)?(?<payee>.+?)(?:\s+in\s+[A-Z][A-Z .]*?)?\W*Date\W*'
+            '$_usDate',
+        payeeFrom: (m) => EmailAlertParser._usPayee(m.namedGroup('payee')),
+      ),
+    ],
+    'Citi': [
+      // The older alert (2018 sample): "Account #: XXXX3184 $2.04 at CORNER
+      //  STORE 1234 HOUSTON US on 08/29/2018, 11:40 AM ET exceeds the $0.00
+      //  transaction amount you've specified." Skwad reports today's names
+      //  no merchant; it has no template yet.
+      _EmailTemplate(
+        'Card purchase',
+        TransactionType.debit,
+        r'Account #:\s*X*(?<acct>\d{4})\s*'
+            '$_usd'
+            r' at (?<payee>.+?) on '
+            '$_usDate'
+            r',?\s*'
+            '$_usTime'
+            r'\s*exceeds',
+        payeeFrom: (m) => EmailAlertParser._usPayee(m.namedGroup('payee')),
+      ),
+    ],
+    'Capital One': [
+      // "As requested, we're notifying you that on June 03, 2025, at UNITED
+      //  AIRLINES, a pending authorization or purchase in the amount of
+      //  $2,169.00 was placed or charged on your Capital One VENTURE
+      //  account." — the wording copies of it in 2025 phishing reproduce.
+      // The card's last four, when the alert names them, are read too.
+      _EmailTemplate(
+        'Card purchase',
+        TransactionType.debit,
+        r'notifying you that on '
+            '$_usDate'
+            r',? at (?<payee>.+?), a pending authorization or purchase in the '
+            r'amount of '
+            '$_usd'
+            r' was placed or charged on your Capital One\b'
+            r'(?:[^.]*?ending in (?<acct>\d{4}))?',
+        payeeFrom: (m) => EmailAlertParser._usPayee(m.namedGroup('payee')),
+      ),
+    ],
+    'Discover': [
+      // The older alert (2018 sample): "…your Discover card purchase or cash
+      //  advance exceeds the amount you have set Merchant: SUBWAY RESTAURANT
+      //  E Amount: $2.93 Date: August 30, 2018".
+      _EmailTemplate(
+        'Card purchase',
+        TransactionType.debit,
+        r'Discover card purchase or cash advance exceeds the amount you have '
+            r'set\s*Merchant:\s*(?<payee>.+?)\s*Amount:\s*'
+            '$_usd'
+            r'\s*Date:\s*'
+            '$_usDate',
+        payeeFrom: (m) => EmailAlertParser._usPayee(m.namedGroup('payee')),
+      ),
+    ],
   };
 
   /// The payee in a YES Bank account alert's "on account of …":
@@ -1318,6 +1611,52 @@ class EmailAlertParser {
         .firstMatch(s);
     if (neft != null) return _cleanPayee(neft.group(1));
     return _iciciInfoName(s);
+  }
+
+  /// The rest of an NKGSB UPI alert after "on": the date, then
+  /// `UPI/DEBIT|CREDIT/<12-digit ref>/<VPA>/<name>`, then the balance.
+  static const String _nkgsbUpi = r'(?<date>\d{2}-\d{2}-\d{2,4}) '
+      r'(?<payee>UPI/(?:DEBIT|CREDIT)/(?<ref>\d{12})/(?<vpa>[^/\s]*)'
+      r'(?:/.*?)?)\.?\s*Clr bal';
+
+  /// The rest of any other NKGSB account alert after "on": the date, the
+  /// narration ("ATM 06-12-2026 202425 SRNABHYUDAY NAGAR"), the balance.
+  static const String _nkgsbNarrated =
+      r'(?<date>\d{2}-\d{2}-\d{2,4}) (?<payee>.+?)\.?\s*Clr bal';
+
+  /// The payee in an NKGSB alert's narration.
+  /// "UPI/DEBIT/634038082808/7020166556@upi/Master HARSH" → the name after
+  /// the VPA ("Master" is UPI's title for a minor's account, dropped); with
+  /// no name, null, and the template's VPA names it. An ATM narration
+  /// (`ATM <date> <id> <place>`) → "ATM", as the SMS reader names a
+  /// withdrawal. Anything else is read as a narration.
+  static String? _nkgsbNarration(String? info) {
+    if (info == null || info.trim().isEmpty) return null;
+    final s = info.trim();
+    final upi = RegExp(r'^UPI/(?:DEBIT|CREDIT)/\d{6,}/[^/]*/(.*)$',
+            caseSensitive: false)
+        .firstMatch(s);
+    if (upi != null) {
+      final name = upi
+          .group(1)!
+          .replaceFirst(RegExp(r'^Master\s+', caseSensitive: false), '')
+          .trim();
+      return name.isEmpty ? null : _cleanPayee(name);
+    }
+    if (RegExp(r'^UPI/', caseSensitive: false).hasMatch(s)) return null;
+    if (RegExp(r'^ATM\b', caseSensitive: false).hasMatch(s)) {
+      return SmsParserService.payeeAtm;
+    }
+    return _iciciInfoName(s);
+  }
+
+  /// A US card alert's merchant, as the statement importer shows the same
+  /// descriptor: the brand's own name when it is a listed one, otherwise the
+  /// line without its store number and location ("SUPERS #240 SHERWOOD WI"
+  /// → "Supers", "TST* LEYE - ABA - CH" → the restaurant).
+  static String? _usPayee(String? raw) {
+    if (raw == null || raw.trim().isEmpty) return null;
+    return GlobalMerchants.displayName(raw.trim()) ?? _cleanPayee(raw);
   }
 
   /// Saraswat's transaction table, flattened, for one direction.
@@ -1392,8 +1731,9 @@ class EmailAlertParser {
   };
 
   /// "23-11-26", "16-NOV-2026", "27 Nov, 2026", "25-09-2026", and ICICI's
-  /// month-first "Dec 06, 2026" → that day.
-  static DateTime? _readDate(String raw) {
+  /// month-first "Dec 06, 2026" → that day. All-number dates are day first,
+  /// or month first ("08/29/2026") for a bank in [monthFirst] country.
+  static DateTime? _readDate(String raw, {bool monthFirst = false}) {
     final parts = raw
         .replaceAll(',', ' ')
         .split(RegExp(r'[\s\-/]+'))
@@ -1402,6 +1742,10 @@ class EmailAlertParser {
     if (parts.length != 3) return null;
     if (int.tryParse(parts[0]) == null &&
         _months.containsKey(_monthKey(parts[0])) &&
+        int.tryParse(parts[1]) != null) {
+      parts.insert(0, parts.removeAt(1));
+    } else if (monthFirst &&
+        int.tryParse(parts[0]) != null &&
         int.tryParse(parts[1]) != null) {
       parts.insert(0, parts.removeAt(1));
     }
@@ -1419,13 +1763,20 @@ class EmailAlertParser {
   /// keeps the mailbox's clock time (the fingerprint rounds to the hour
   /// anyway); with no readable date the arrival time stands. Emails can
   /// arrive late, so the alert's own date beats the arrival date.
-  static DateTime _when(String? date, String? time, DateTime receivedAt) {
-    final day = date == null ? null : _readDate(date);
+  ///
+  /// [us] is a US bank's alert: all-number dates are month first, and a
+  /// time in a US zone ("6:12 PM ET") is moved to the phone's own clock, so
+  /// a Californian's lunch is not filed three hours late.
+  static DateTime _when(String? date, String? time, DateTime receivedAt,
+      {bool us = false}) {
+    final day = date == null ? null : _readDate(date, monthFirst: us);
     if (day == null) return receivedAt;
     if (time != null) {
       // "17:24:30", a 12-hour "08:11:33 am" / "02:42:33 pm", or ICICI's
-      // minutes-only "23:02" / "10:15 am".
-      final m = RegExp(r'(\d{1,2}):(\d{2})(?::(\d{2}))?\s*([ap])?',
+      // minutes-only "23:02" / "10:15 am"; a US "4:04:23 PM EDT".
+      final m = RegExp(
+              r'(\d{1,2}):(\d{2})(?::(\d{2}))?\s*(?:([ap])\.?m?\.?)?'
+              r'(?:\s*\b([ECMP])([SD])?T\b)?',
               caseSensitive: false)
           .firstMatch(time);
       if (m != null) {
@@ -1433,12 +1784,47 @@ class EmailAlertParser {
         final half = m.group(4)?.toLowerCase();
         if (half == 'p' && hour < 12) hour += 12;
         if (half == 'a' && hour == 12) hour = 0;
-        return DateTime(day.year, day.month, day.day, hour,
+        final wall = DateTime(day.year, day.month, day.day, hour,
             int.parse(m.group(2)!), int.parse(m.group(3) ?? '0'));
+        final zone = m.group(5);
+        return us && zone != null ? _fromUsZone(wall, zone, m.group(6)) : wall;
       }
     }
     return DateTime(day.year, day.month, day.day, receivedAt.hour,
         receivedAt.minute, receivedAt.second);
+  }
+
+  /// Hours behind UTC, in standard time, of the US zones alerts name.
+  static const Map<String, int> _usZoneHours = {
+    'E': 5, 'C': 6, 'M': 7, 'P': 8,
+  };
+
+  /// [wall], a time on the clock of US zone [letter] ("E" for ET), as the
+  /// phone's local time. "EDT" and "EST" say which half of the year; a bare
+  /// "ET" follows the US rule. Worked out in UTC throughout: a local
+  /// date's own DST change must not move the answer by an hour.
+  static DateTime _fromUsZone(DateTime wall, String letter, String? sd) {
+    final behind = _usZoneHours[letter.toUpperCase()]!;
+    final summer =
+        sd == null ? _usSummerTime(wall) : sd.toUpperCase() == 'D';
+    return DateTime.utc(wall.year, wall.month, wall.day, wall.hour,
+            wall.minute, wall.second)
+        .add(Duration(hours: behind - (summer ? 1 : 0)))
+        .toLocal();
+  }
+
+  /// Whether a US wall-clock time falls in daylight saving time: from 2 am
+  /// on the second Sunday of March to 2 am on the first Sunday of November.
+  static bool _usSummerTime(DateTime wall) {
+    DateTime sunday(int month, int nth) {
+      final first = DateTime.utc(wall.year, month);
+      final day = 1 + (DateTime.sunday - first.weekday) % 7 + 7 * (nth - 1);
+      return DateTime.utc(wall.year, month, day, 2);
+    }
+
+    final at = DateTime.utc(
+        wall.year, wall.month, wall.day, wall.hour, wall.minute);
+    return !at.isBefore(sunday(3, 2)) && at.isBefore(sunday(11, 1));
   }
 
   /// A narration field ("FLYWIRE TXN RFX 161126FLYT09602",
@@ -1561,6 +1947,7 @@ class _EmailTemplate {
     String bank,
     DateTime receivedAt, {
     bool confirmedBank = true,
+    AppCurrency currency = AppCurrency.inr,
   }) {
     final amount =
         double.tryParse((_group(m, 'amount') ?? '').replaceAll(',', ''));
@@ -1590,11 +1977,16 @@ class _EmailTemplate {
         payee == null || payee == SmsParserService.payeeUpiTransfer;
 
     final acct = _group(m, 'acct');
-    // A built payee ("RTGS to A/c XX7848") names no merchant to read.
+    // A built payee ("RTGS to A/c XX7848") names no merchant to read. A
+    // merchant abroad is looked up among merchants abroad only, as the
+    // statement importer does: Indian keywords hide in US names.
+    final india = currency.indiaFeatures;
     final category = this.category ??
         ((named == null || rawPayee == null)
             ? null
-            : SmsParserService.detectCategoryForName(rawPayee));
+            : india
+                ? SmsParserService.detectCategoryForName(rawPayee)
+                : GlobalMerchants.categoryFor(rawPayee));
     final reasons = [
       if (payeeUnknown) ReviewReasons.payeeUnknown,
       // Read with a shape known only from someone else's email: it goes to
@@ -1609,7 +2001,8 @@ class _EmailTemplate {
         sender: sender,
         message: body,
         detectedAt: EmailAlertParser._when(
-            _group(m, 'date'), _group(m, 'time'), receivedAt),
+            _group(m, 'date'), _group(m, 'time'), receivedAt,
+            us: currency == AppCurrency.usd),
         accountInfo: acct == null ? null : 'XX$acct',
         merchantName: payee,
         category: category,
@@ -1643,11 +2036,17 @@ class _EmailBank {
   /// confirms the templates (and mark any still unconfirmed one by one).
   final bool confirmed;
 
+  /// The currency its alerts are in, and so the books they may be read into:
+  /// amounts are stored without a unit, so a US bank's $40 read into rupee
+  /// books would be ₹40.
+  final AppCurrency currency;
+
   const _EmailBank({
     required this.id,
     required this.name,
     required this.domains,
     required this.alertMailbox,
     this.confirmed = true,
+    this.currency = AppCurrency.inr,
   });
 }
