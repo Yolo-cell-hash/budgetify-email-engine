@@ -48,6 +48,15 @@ class EmailAlertResult {
   const EmailAlertResult.skip(String reason) : this._(null, null, reason);
 
   bool get isTransaction => transaction != null;
+
+  /// Whether a later reader might read this email: it came from a bank's
+  /// alert mailbox, but no template fits it yet. GmailSyncService keeps
+  /// such emails and reads them again once [EmailAlertParser.signature]
+  /// changes. Every other skip (an OTP, a forgery, a card-bill payment) is
+  /// settled.
+  bool get mightReadLater =>
+      skipped == EmailAlertParser.noTemplate ||
+      skipped == EmailAlertParser.noAlertText;
 }
 
 /// Reads bank alert EMAILS into transactions.
@@ -108,6 +117,43 @@ class EmailAlertParser {
   /// The banks read, by id. Settings names every one of them
   /// (AppStrings.bankEmailBanks); a test keeps the two in step.
   static List<String> get bankIds => [for (final b in _banks) b.id];
+
+  /// Skip reasons for a trusted bank email this reader cannot read yet
+  /// ([EmailAlertResult.mightReadLater]).
+  static const String noTemplate = 'no template';
+  static const String noAlertText = 'no alert text';
+
+  /// Bump when the reader learns something its patterns don't show (a
+  /// builder, [htmlToText]), so that [signature] changes with it.
+  static const int _revision = 1;
+
+  /// A fingerprint of what this reader can read: [_revision], every bank's
+  /// domains and alert mailboxes, the footer, the ignore rules and every
+  /// template. An update that teaches the reader a new email changes it, and
+  /// GmailSyncService then reads again the bank emails it had kept for want
+  /// of a template — otherwise a format first seen in January would stay
+  /// unread in everyone's mailbox even after its template ships.
+  static final String signature = _fnv1a([
+    '$_revision',
+    for (final b in _banks)
+      '${b.id}|${b.domains.join(',')}|${b.alertMailbox.pattern}',
+    _footer.pattern,
+    for (final (reason, rule) in _ignoreRules) '$reason|${rule.pattern}',
+    for (final e in _templates.entries)
+      for (final t in e.value)
+        '${e.key}|${t.rail}|${t.type.name}|${t.skipReason}|'
+            '${t.payeeIsNarration}|${t.category}|${t.pattern.pattern}',
+  ].join('\n'));
+
+  /// 32-bit FNV-1a, as 8 hex digits: the same text gives the same value in
+  /// every run and every build, which String.hashCode does not promise.
+  static String _fnv1a(String s) {
+    var h = 0x811c9dc5;
+    for (final c in s.codeUnits) {
+      h = ((h ^ c) * 0x01000193) & 0xffffffff;
+    }
+    return h.toRadixString(16).padLeft(8, '0');
+  }
 
   static final List<_EmailBank> _banks = [
     _EmailBank(
@@ -261,7 +307,7 @@ class EmailAlertParser {
     if (bank == null) return const EmailAlertResult.skip('untrusted sender');
 
     final body = alertText(text);
-    if (body.isEmpty) return const EmailAlertResult.skip('no alert text');
+    if (body.isEmpty) return const EmailAlertResult.skip(noAlertText);
 
     for (final (reason, rule) in _ignoreRules) {
       if (rule.hasMatch(body)) return EmailAlertResult.skip(reason);
@@ -277,7 +323,7 @@ class EmailAlertParser {
       if (built != null) return built;
     }
 
-    return const EmailAlertResult.skip('no template');
+    return const EmailAlertResult.skip(noTemplate);
   }
 
   // ── HTML → text ─────────────────────────────────────────────────────────

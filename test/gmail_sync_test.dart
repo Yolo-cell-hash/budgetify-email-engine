@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:budget_tracker/models/transaction_model.dart';
 import 'package:budget_tracker/services/database_service.dart';
 import 'package:budget_tracker/services/drive_backup_service.dart';
+import 'package:budget_tracker/services/email_alert_parser.dart';
 import 'package:budget_tracker/services/gmail_client.dart';
 import 'package:budget_tracker/services/gmail_sync_service.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -94,19 +95,44 @@ class _FakeGmail {
           return http.Response(jsonEncode({'emailAddress': 'me@gmail.com'}), 200);
         }
         if (path.endsWith('/messages')) {
-          queries.add(req.url.queryParameters['q']!);
+          final q = req.url.queryParameters['q']!;
+          queries.add(q);
+          final domains = fromDomains(q);
+          final after =
+              int.parse(RegExp(r'after:(\d+)').firstMatch(q)!.group(1)!);
           return http.Response(
               jsonEncode({
                 'messages': [
-                  for (final id in messages.keys.toList().reversed) {'id': id},
+                  for (final e in messages.entries.toList().reversed)
+                    if (_matches(e.value, domains, after)) {'id': e.key},
                 ],
               }),
               200);
         }
         final id = path.split('/').last;
         gets++;
-        return http.Response(jsonEncode(messages[id]), 200);
+        final m = messages[id];
+        if (m == null) return http.Response('{"error":"not found"}', 404);
+        return http.Response(jsonEncode(m), 200);
       });
+
+  /// The domains in a search's `from:(a OR b)`.
+  static List<String> fromDomains(String q) =>
+      RegExp(r'from:\(([^)]*)\)').firstMatch(q)!.group(1)!.split(' OR ');
+
+  /// Gmail's search, as far as the sync uses it: the From domain (or a
+  /// subdomain of it) and the arrival time in seconds.
+  static bool _matches(
+      Map<String, dynamic> m, List<String> domains, int afterSeconds) {
+    final headers = (m['payload']['headers'] as List).cast<Map>();
+    final from = headers.firstWhere((h) => h['name'] == 'From')['value']
+        as String;
+    final domain = RegExp(r'@([\w.\-]+)').firstMatch(from)!.group(1)!;
+    final fromBank =
+        domains.any((d) => domain == d || domain.endsWith('.$d'));
+    final at = int.parse(m['internalDate'] as String) ~/ 1000;
+    return fromBank && at > afterSeconds;
+  }
 }
 
 void main() {
@@ -315,6 +341,150 @@ void main() {
       await sync.connect();
       await sync.disconnect();
       expect(await DriveBackupService.needsReconnect(), isFalse);
+    });
+  });
+
+  group('nothing is lost to an older reader', () {
+    /// The sync as an app version with its own reader would run it.
+    GmailSyncService version({
+      required String signature,
+      bool readsHdfc = true,
+      List<String>? domains,
+    }) =>
+        GmailSyncService(
+          authorizer: auth,
+          db: db,
+          httpClient: gmail.client,
+          now: () => DateTime(2026, 11, 29, 10),
+          readerSignature: signature,
+          searchDomains: domains,
+          parse: readsHdfc
+              ? EmailAlertParser.parse
+              : (_) => const EmailAlertResult.skip(EmailAlertParser.noTemplate),
+        );
+
+    test('the reader\'s signature is a stable 8-digit fingerprint', () {
+      expect(EmailAlertParser.signature, matches(RegExp(r'^[0-9a-f]{8}$')));
+      expect(EmailAlertParser.signature, EmailAlertParser.signature);
+    });
+
+    test('only "no template fits yet" is kept for later', () {
+      bool later(String reason) => EmailAlertResult.skip(reason).mightReadLater;
+      expect(later(EmailAlertParser.noTemplate), isTrue);
+      expect(later(EmailAlertParser.noAlertText), isTrue);
+      expect(later('untrusted sender'), isFalse);
+      expect(later('otp'), isFalse);
+      expect(later('card bill payment'), isFalse);
+    });
+
+    test('an email no template fits is read once an update can read it',
+        () async {
+      gmail.messages['m1'] = _message('m1');
+      final old = version(signature: 'v1', readsHdfc: false);
+      expect((await old.connect()).added, 0);
+
+      // The same reader again: nothing is fetched twice.
+      final gets = gmail.gets;
+      await old.sync();
+      expect(gmail.gets, gets);
+
+      // An update that learned the shape reads the kept email.
+      final updated = version(signature: 'v2');
+      final r = await updated.sync();
+      expect(r.added, 1);
+      expect((await db.getAllTransactions()).single.amount, 100);
+
+      // Read now, so not kept any more.
+      final getsAfter = gmail.gets;
+      await version(signature: 'v3').sync();
+      expect(gmail.gets, getsAfter);
+    });
+
+    test('an update that still cannot read it keeps it for the next one',
+        () async {
+      gmail.messages['m1'] = _message('m1');
+      await version(signature: 'v1', readsHdfc: false).connect();
+      await version(signature: 'v2', readsHdfc: false).sync();
+      expect(await db.getAllTransactions(), isEmpty);
+      expect((await version(signature: 'v3').sync()).added, 1);
+    });
+
+    test('a settled skip (a forgery) is never fetched again', () async {
+      gmail.messages['m1'] = _message('m1', auth: null);
+      await version(signature: 'v1').connect();
+      final gets = gmail.gets;
+      await version(signature: 'v2').sync();
+      expect(gmail.gets, gets);
+    });
+
+    test('a kept email deleted from the mailbox is dropped, not an error',
+        () async {
+      gmail.messages['m1'] = _message('m1');
+      await version(signature: 'v1', readsHdfc: false).connect();
+      gmail.messages.remove('m1');
+      final r = await version(signature: 'v2').sync();
+      expect(r.ok, isTrue);
+      final gets = gmail.gets;
+      await version(signature: 'v3').sync();
+      expect(gmail.gets, gets, reason: 'forgotten after the 404');
+    });
+
+    test('a bank an update adds has its earlier mail read', () async {
+      const hdfc = ['hdfcbank.bank.in', 'hdfcbank.net'];
+      // Read before the update: an AU email, which moves the watermark to
+      // 28 Nov, so the next search starts on the 26th.
+      gmail.messages['a1'] = _message('a1',
+          from: 'AU Bank <creditcard.alerts@aubank.in>',
+          auth: null,
+          received: DateTime(2026, 11, 28, 9));
+      // HDFC's alert of the 23rd, from a bank the old version did not know.
+      gmail.messages['m1'] = _message('m1');
+      final old = version(signature: 'v1', domains: ['aubank.in']);
+      expect((await old.connect()).added, 0);
+
+      final updated =
+          version(signature: 'v1', domains: ['aubank.in', ...hdfc]);
+      final r = await updated.sync();
+      expect(r.added, 1);
+      final backfill = gmail.queries.last;
+      expect(_FakeGmail.fromDomains(backfill), hdfc);
+      final since = DateTime(2026, 11, 29, 10)
+          .subtract(GmailSyncService.initialLookback);
+      expect(backfill, endsWith('after:${since.millisecondsSinceEpoch ~/ 1000}'));
+
+      // Searched once; later syncs search only from the watermark.
+      final queries = gmail.queries.length;
+      await updated.sync();
+      expect(gmail.queries.length, queries + 1);
+    });
+
+    test('a mailbox connected before this reads its window once more',
+        () async {
+      // State an earlier build left: a watermark and read ids, but nothing
+      // kept of what it skipped.
+      SharedPreferences.setMockInitialValues({
+        'gmail_sync_account': 'me@gmail.com',
+        'gmail_sync_watermark_ms':
+            DateTime(2026, 11, 28, 9).millisecondsSinceEpoch,
+        'gmail_sync_seen_ids': ['m1'],
+      });
+      gmail.messages['m1'] = _message('m1'); // 23 Nov, skipped back then
+      final r = await sync.sync();
+      expect(r.added, 1);
+
+      // Once only.
+      final gets = gmail.gets;
+      await sync.sync();
+      expect(gmail.gets, gets);
+    });
+
+    test('reconnecting forgets what was kept', () async {
+      gmail.messages['m1'] = _message('m1');
+      await version(signature: 'v1', readsHdfc: false).connect();
+      final prefs = await SharedPreferences.getInstance();
+      expect(prefs.getStringList('gmail_sync_unread'), ['m1|v1']);
+      await sync.disconnect();
+      expect(prefs.getStringList('gmail_sync_unread'), isNull);
     });
   });
 

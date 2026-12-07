@@ -77,16 +77,29 @@ class GmailSyncResult {
 /// connected (BackgroundService.gmailSyncTaskName) — each skipped when the
 /// last sync is younger than [minInterval]. A background read that stores
 /// anything notifies about it the way the SMS scan does.
+///
+/// Nothing is lost to an older reader. A bank email no template fits yet is
+/// kept (by id) and read again when an update changes
+/// [EmailAlertParser.signature]; a bank an update adds has its mail read
+/// back to the start of this mailbox's window, not just from the last sync.
+/// From 1 Jan 2027 banks start emailing shapes nobody has seen, and their
+/// templates can only follow.
 class GmailSyncService {
   GmailSyncService({
     GmailAuthorizer? authorizer,
     DatabaseService? db,
     http.Client Function()? httpClient,
     DateTime Function()? now,
+    EmailAlertResult Function(EmailAlert alert)? parse,
+    String? readerSignature,
+    List<String>? searchDomains,
   })  : _auth = authorizer ?? GoogleGmailAuthorizer(),
         _db = db ?? DatabaseService(),
         _http = httpClient ?? http.Client.new,
-        _now = now ?? DateTime.now;
+        _now = now ?? DateTime.now,
+        _parse = parse ?? EmailAlertParser.parse,
+        _signature = readerSignature ?? EmailAlertParser.signature,
+        _domains = searchDomains ?? EmailAlertParser.searchDomains;
 
   static final GmailSyncService instance = GmailSyncService();
 
@@ -110,10 +123,30 @@ class GmailSyncService {
   final http.Client Function() _http;
   final DateTime Function() _now;
 
+  /// The reader: [EmailAlertParser] in the app; replaceable in tests, which
+  /// need a reader that learns something between two syncs.
+  final EmailAlertResult Function(EmailAlert alert) _parse;
+  final String _signature;
+  final List<String> _domains;
+
   static const String _accountKey = 'gmail_sync_account';
   static const String _watermarkKey = 'gmail_sync_watermark_ms';
   static const String _lastRunKey = 'gmail_sync_last_run_ms';
   static const String _seenKey = 'gmail_sync_seen_ids';
+
+  /// Bank emails kept for a later reader, as "id|signature": from a bank's
+  /// alert mailbox, but no template of the reader with that signature fitted.
+  static const String _unreadKey = 'gmail_sync_unread';
+
+  /// The bank domains whose mail since [_sinceKey] has all been listed. A
+  /// domain an update adds is missing here, and its mail is read back.
+  static const String _domainsKey = 'gmail_sync_domains';
+
+  /// Where this mailbox's window starts: the first sync's lookback.
+  static const String _sinceKey = 'gmail_sync_since_ms';
+
+  /// Cap on kept unreadable emails; the oldest go first.
+  static const int _unreadCap = 500;
 
   /// Set when a read found that Google wants the person again, cleared by
   /// the next read that works (or a connect / disconnect). Lets Settings
@@ -151,8 +184,8 @@ class GmailSyncService {
   /// The Gmail search: mail from a known bank domain, newer than [after].
   /// Gmail matches a bare domain in `from:` against the sender's domain;
   /// which mailbox it came from is checked afterwards by the parser.
-  static String buildQuery(DateTime after) =>
-      'from:(${EmailAlertParser.searchDomains.join(' OR ')}) '
+  static String buildQuery(DateTime after, [List<String>? domains]) =>
+      'from:(${(domains ?? EmailAlertParser.searchDomains).join(' OR ')}) '
       'after:${after.millisecondsSinceEpoch ~/ 1000}';
 
   /// The connected mailbox, or null when not connected. Read from storage
@@ -178,9 +211,16 @@ class GmailSyncService {
       final email = await GmailClient(client, token).profileEmail();
       final prefs = await SharedPreferences.getInstance();
       await prefs.setString(_accountKey, email ?? '');
-      await prefs.remove(_watermarkKey);
-      await prefs.remove(_seenKey);
-      await prefs.remove(_needsReconnectKey);
+      for (final key in [
+        _watermarkKey,
+        _seenKey,
+        _unreadKey,
+        _domainsKey,
+        _sinceKey,
+        _needsReconnectKey,
+      ]) {
+        await prefs.remove(key);
+      }
     } finally {
       client.close();
     }
@@ -210,6 +250,9 @@ class GmailSyncService {
       _watermarkKey,
       _lastRunKey,
       _seenKey,
+      _unreadKey,
+      _domainsKey,
+      _sinceKey,
       _needsReconnectKey,
     ]) {
       await prefs.remove(key);
@@ -255,10 +298,30 @@ class GmailSyncService {
     final prefs = await SharedPreferences.getInstance();
     final now = _now();
     final watermarkMs = prefs.getInt(_watermarkKey);
+    var seen = (prefs.getStringList(_seenKey) ?? const <String>[]).toSet();
+    var sinceMs = prefs.getInt(_sinceKey);
+    if (sinceMs == null) {
+      sinceMs = now.subtract(initialLookback).millisecondsSinceEpoch;
+      if (watermarkMs != null) {
+        // Connected before unreadable emails were kept: what earlier
+        // readers skipped was forgotten. Read the window once more; rows
+        // already stored are recognised and not added twice.
+        seen = {};
+        await prefs.remove(_seenKey);
+      }
+      await prefs.setInt(_sinceKey, sinceMs);
+    }
+    final since = DateTime.fromMillisecondsSinceEpoch(sinceMs);
     final after = watermarkMs == null
-        ? now.subtract(initialLookback)
+        ? since
         : DateTime.fromMillisecondsSinceEpoch(watermarkMs).subtract(overlap);
-    final seen = (prefs.getStringList(_seenKey) ?? const <String>[]).toSet();
+    final covered =
+        (prefs.getStringList(_domainsKey) ?? const <String>[]).toSet();
+    final uncovered = [
+      for (final d in _domains)
+        if (!covered.contains(d)) d,
+    ];
+    final unread = _loadUnread(prefs);
 
     final client = _http();
     final stored = <TransactionModel>[];
@@ -266,23 +329,58 @@ class GmailSyncService {
     var alreadyFromSms = 0;
     var newest = watermarkMs ?? 0;
     final newlySeen = <String>[];
+    var domainsDone = uncovered.isEmpty;
     try {
       final gmail = GmailClient(client, token);
-      final ids = <String>[];
-      String? page;
-      do {
-        final result =
-            await gmail.listIds(buildQuery(after), pageToken: page);
-        ids.addAll(result.ids.where((id) => !seen.contains(id)));
-        page = result.nextPage;
-      } while (page != null && ids.length < maxPerSync);
+      // New mail first: it is what the person is waiting for.
+      final fresh =
+          await _listNew(gmail, buildQuery(after, _domains), seen, maxPerSync);
+      var budget = maxPerSync - fresh.ids.length;
 
-      // Oldest first, so a sync cut short still moves the watermark forward
-      // over everything it did read.
-      for (final id in ids.take(maxPerSync).toList().reversed) {
-        final alert = await gmail.getAlert(id);
+      // Emails an older reader could not read, if this one is different.
+      // They are in [seen] (read once already), so only this sync's own
+      // new mail is left out here.
+      final freshIds = fresh.ids.toSet();
+      final retry = [
+        for (final e in unread.entries)
+          if (e.value != _signature && !freshIds.contains(e.key)) e.key,
+      ].take(budget).toList();
+      final taken = {...seen, ...freshIds, ...retry};
+      budget -= retry.length;
+
+      // Banks this mailbox has not been searched for since its window
+      // began: added by an update, or a first read cut off at the cap.
+      var backfill = <String>[];
+      if (!domainsDone) {
+        if (!after.isAfter(since)) {
+          domainsDone = fresh.complete; // that search started at the start
+        } else if (budget > 0) {
+          final found =
+              await _listNew(gmail, buildQuery(since, uncovered), taken, budget);
+          backfill = found.ids;
+          domainsDone = found.complete;
+        }
+      }
+
+      // Oldest first within each list, so a sync cut short still moves the
+      // watermark forward over everything it did read.
+      for (final id in [
+        ...fresh.ids.reversed,
+        ...retry,
+        ...backfill.reversed,
+      ]) {
+        final EmailAlert? alert;
+        try {
+          alert = await gmail.getAlert(id);
+        } on GmailApiException catch (e) {
+          // Deleted from the mailbox since it was listed or kept.
+          if (e.status != 404) rethrow;
+          unread.remove(id);
+          continue;
+        }
         read++;
         newlySeen.add(id);
+        unread.remove(id);
         if (alert == null) continue;
         final at = alert.receivedAt.millisecondsSinceEpoch;
         if (at > newest) newest = at;
@@ -291,6 +389,8 @@ class GmailSyncService {
             break;
           case _Stored.alreadyFromSms:
             alreadyFromSms++;
+          case _Stored.unreadable:
+            unread[id] = _signature;
           case _Stored.skipped:
             break;
         }
@@ -301,7 +401,7 @@ class GmailSyncService {
       return _lapsed();
     } catch (e) {
       debugPrint('GmailSync: $e');
-      await _remember(prefs, seen, newlySeen, newest);
+      await _remember(prefs, seen, newlySeen, newest, unread);
       if (stored.isNotEmpty) notifyAppDataChanged();
       return GmailSyncResult(
           added: stored.length,
@@ -313,7 +413,8 @@ class GmailSyncService {
       client.close();
     }
 
-    await _remember(prefs, seen, newlySeen, newest);
+    await _remember(prefs, seen, newlySeen, newest, unread);
+    if (domainsDone) await prefs.setStringList(_domainsKey, _domains);
     await prefs.setInt(_lastRunKey, now.millisecondsSinceEpoch);
     await prefs.remove(_needsReconnectKey);
     if (stored.isNotEmpty) notifyAppDataChanged();
@@ -324,13 +425,52 @@ class GmailSyncService {
         rows: stored);
   }
 
+  /// Ids [query] finds that are not in [skip], newest first, at most
+  /// [limit]. [complete] when nothing it found was left out.
+  Future<({List<String> ids, bool complete})> _listNew(
+    GmailClient gmail,
+    String query,
+    Set<String> skip,
+    int limit,
+  ) async {
+    final ids = <String>[];
+    String? page;
+    do {
+      final result = await gmail.listIds(query, pageToken: page);
+      ids.addAll(result.ids.where((id) => !skip.contains(id)));
+      page = result.nextPage;
+    } while (page != null && ids.length < limit);
+    return (
+      ids: ids.take(limit).toList(),
+      complete: page == null && ids.length <= limit,
+    );
+  }
+
+  /// Kept unreadable emails, id → the signature of the reader that last
+  /// tried them, oldest kept first.
+  static Map<String, String> _loadUnread(SharedPreferences prefs) {
+    final unread = <String, String>{};
+    for (final entry in prefs.getStringList(_unreadKey) ?? const <String>[]) {
+      final bar = entry.indexOf('|');
+      if (bar > 0) unread[entry.substring(0, bar)] = entry.substring(bar + 1);
+    }
+    return unread;
+  }
+
   Future<void> _remember(SharedPreferences prefs, Set<String> seen,
-      List<String> newlySeen, int newest) async {
+      List<String> newlySeen, int newest, Map<String, String> unread) async {
     final all = [...seen, ...newlySeen];
     final kept =
         all.length > _seenCap ? all.sublist(all.length - _seenCap) : all;
     await prefs.setStringList(_seenKey, kept);
     if (newest > 0) await prefs.setInt(_watermarkKey, newest);
+    final entries = [for (final e in unread.entries) '${e.key}|${e.value}'];
+    await prefs.setStringList(
+      _unreadKey,
+      entries.length > _unreadCap
+          ? entries.sublist(entries.length - _unreadCap)
+          : entries,
+    );
   }
 
   /// Parse one email and store it the way an SMS is stored: the user's
@@ -338,9 +478,11 @@ class GmailSyncService {
   /// deleted row stays deleted, and the same payment already stored from
   /// its SMS is not added twice. A stored row is appended to [into].
   Future<_Stored> _store(EmailAlert alert, List<TransactionModel> into) async {
-    final result = EmailAlertParser.parse(alert);
+    final result = _parse(alert);
     var txn = result.transaction;
-    if (txn == null) return _Stored.skipped;
+    if (txn == null) {
+      return result.mightReadLater ? _Stored.unreadable : _Stored.skipped;
+    }
 
     if (await _db.isMessageMuted(txn.sender, txn.message)) {
       return _Stored.skipped;
@@ -396,4 +538,11 @@ class GmailSyncService {
 }
 
 /// What happened to one email in [GmailSyncService._store].
-enum _Stored { added, alreadyFromSms, skipped }
+enum _Stored {
+  added,
+  alreadyFromSms,
+
+  /// A bank alert no template fits yet: kept for a later reader.
+  unreadable,
+  skipped,
+}
