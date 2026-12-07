@@ -3,7 +3,8 @@
     "HDFC Bank alert shapes the developer's own mailbox has never received, so no real email of them exists here yet.",
     "Source: github.com/akhilnarang/bank-email-parser (MIT, checked 2026-12-02), whose HDFC parser documents each shape with an anonymised real alert. Bodies below rebuild those sentences inside HDFC's usual 'Dear Customer, … Warm Regards, HDFC Bank' wrapper; names, amounts, cards and references are invented.",
     "Each template these pin is marked PUBLIC in EmailAlertParser. When a real email of a shape turns up, move it into hdfc_alerts.json and drop the sample here.",
-    "`expected` works as in hdfc_alerts.json. A sample whose alert carries no date expects the test's receivedAt day (2026-11-28)."
+    "`expected` works as in hdfc_alerts.json. A sample whose alert carries no date expects the test's receivedAt day (2026-11-28).",
+    "Rows read by a PUBLIC template go to the review queue (ReviewReasons.unconfirmedFormat). ft_credit is the exception (`unconfirmed: false`): its sentence is read by the Deposit template a real NEFT salary email already confirmed."
   ],
   "samples": [
     {
@@ -89,7 +90,8 @@
         "amount": 2500.0,
         "account": "XX9463",
         "payee": "Priya Desai",
-        "date": "2026-05-16"
+        "date": "2026-05-16",
+        "unconfirmed": false
       }
     },
     {

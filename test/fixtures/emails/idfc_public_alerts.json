@@ -1,0 +1,119 @@
+{
+  "_about": [
+    "IDFC FIRST Bank alert shapes known only from public, anonymised alerts (checked 2026-12-07): github.com/akhilnarang/bank-email-parser (MIT, parsers/idfc.py, tests/test_new_parsers.py), wording and spacing kept, names, amounts, accounts and references invented in the same shape. No sender address is published; alerts@idfcfirst.bank.in is assumed.",
+    "idfc_account_credit and idfc_account_upi_debit are NOT published samples: the other parser has a regex and a docstring for the account alert but no test email. They are built from that regex.",
+    "Every IDFC template is PUBLIC (EmailAlertParser: IDFC is confirmed: false), so each row goes to the review queue. When a real IDFC FIRST email arrives, add it and correct the template if it differs.",
+    "`expected` works as in hdfc_alerts.json."
+  ],
+  "samples": [
+    {
+      "id": "idfc_cc_spend",
+      "from": "alerts@idfcfirst.bank.in",
+      "subject": null,
+      "body": "Dear Cardmember, Transaction Successful! INR 100.00 spent on your IDFC FIRST BANK Credit Card ending XX0000 at SAMPLE MERCHANT on 01 SEP 2026. Available Limit: INR 99999.99 .",
+      "expected": {
+        "kind": "txn",
+        "type": "debit",
+        "amount": 100.0,
+        "account": "XX0000",
+        "payee": "sample merchant",
+        "date": "2026-09-01"
+      }
+    },
+    {
+      "id": "idfc_cc_reversal_inr",
+      "from": "alerts@idfcfirst.bank.in",
+      "subject": null,
+      "body": "Dear Cardmember, Transaction of INR 500.00 done at SAMPLE MERCHANT on 15 JAN 2026 has been reversed to your IDFC FIRST Bank Credit Card ending XX0000.",
+      "expected": {
+        "kind": "txn",
+        "type": "credit",
+        "amount": 500.0,
+        "account": "XX0000",
+        "payee": "sample merchant",
+        "date": "2026-01-15"
+      }
+    },
+    {
+      "id": "idfc_account_credit",
+      "from": "alerts@idfcfirst.bank.in",
+      "subject": null,
+      "body": "Dear Customer, Your A/C XXXXXXX1234 has been credited with INR 50,000.00 on 15-01-2026 10:30:00 vide RTGS payment reference SAMPR52026011500001234 received from ACME LTD. New balance is INR 1,23,456.78.",
+      "expected": {
+        "kind": "txn",
+        "type": "credit",
+        "amount": 50000.0,
+        "account": "XX1234",
+        "payee": "acme",
+        "date": "2026-01-15",
+        "time": "10:30:00"
+      }
+    },
+    {
+      "id": "idfc_account_upi_debit",
+      "from": "alerts@idfcfirst.bank.in",
+      "subject": null,
+      "body": "Dear Customer, Your A/C XXXXXXX1234 has been debited by INR 250.00 on 16-01-2026 13:45:10 vide UPI payment reference 601612345678 paid to SAMPLE CAFE. New balance is INR 1,23,206.78.",
+      "expected": {
+        "kind": "txn",
+        "type": "debit",
+        "amount": 250.0,
+        "account": "XX1234",
+        "payee": "sample cafe",
+        "date": "2026-01-16",
+        "time": "13:45:10",
+        "ref": "601612345678"
+      }
+    },
+    {
+      "id": "ignore_idfc_cc_spend_foreign",
+      "from": "alerts@idfcfirst.bank.in",
+      "subject": null,
+      "body": "Dear Cardmember, Transaction Successful! SGD 100.00 spent on your IDFC FIRST BANK Credit Card ending XX0000 at SAMPLE MERCHANT on 01 SEP 2026. Available Limit: INR 99999.99 .",
+      "expected": {
+        "kind": "ignore",
+        "why": "a foreign-currency spend; read as rupees it would store the wrong amount"
+      }
+    },
+    {
+      "id": "ignore_idfc_cc_payment",
+      "from": "alerts@idfcfirst.bank.in",
+      "subject": null,
+      "body": "Dear Customer, Payment of Rs. 1,234.56 was received on your FIRST Wealth Credit Card ending with XX1234 on 15 May 2099.",
+      "expected": {
+        "kind": "ignore",
+        "why": "the user paying their own card bill; the money left an account they own"
+      }
+    },
+    {
+      "id": "ignore_idfc_cc_payment_si",
+      "from": "alerts@idfcfirst.bank.in",
+      "subject": null,
+      "body": "Dear Customer, Payment of Rs.1234.56 was credited towards your IDFC FIRST Bank Credit Card ending XX1234 on 15-05-2099. Always You First, Team Credit Card",
+      "expected": {
+        "kind": "ignore",
+        "why": "the user paying their own card bill by standing instruction"
+      }
+    },
+    {
+      "id": "ignore_idfc_neft_beneficiary",
+      "from": "alerts@idfcfirst.bank.in",
+      "subject": null,
+      "body": "Dear Mr. CUSTOMER NAME, Greetings from IDFC FIRST Bank. Your beneficiary CUSTOMER NAME has received ₹12,345.00 on 15-01-2026 transferred via NEFT UTR IDFB0000X0000000.",
+      "expected": {
+        "kind": "ignore",
+        "why": "the second email about a transfer the account alert or SMS already recorded"
+      }
+    },
+    {
+      "id": "ignore_idfc_statement",
+      "from": "statements@idfcfirstbank.com",
+      "subject": null,
+      "body": "Your Account Statement for the month of August 2026 is attached. The password to open the statement is your date of birth in DDMMYYYY format.",
+      "expected": {
+        "kind": "ignore",
+        "why": "a statement, not a transaction"
+      }
+    }
+  ]
+}

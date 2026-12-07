@@ -26,19 +26,28 @@ void main() {
   final samples = (fixture['samples'] as List).cast<Map<String, dynamic>>();
   final received = DateTime(2026, 11, 28, 9, 15);
 
-  // Every real alert corpus, with the bank its rows must file under.
+  // Every real alert corpus, with the bank its rows must file under, and
+  // whether its rows are read by a template no real email has confirmed
+  // (so each goes to the review queue). A sample can override that with
+  // `"unconfirmed"` in its `expected`.
   const corpora = [
-    ('hdfc_alerts.json', 'HDFC', 'HDFC Bank'),
+    ('hdfc_alerts.json', 'HDFC', 'HDFC Bank', false),
     // HDFC shapes known only from public, anonymised alerts.
-    ('hdfc_public_alerts.json', 'HDFC', 'HDFC Bank'),
+    ('hdfc_public_alerts.json', 'HDFC', 'HDFC Bank', true),
     // ICICI, known only from public, anonymised alerts so far.
-    ('icici_public_alerts.json', 'ICICI', 'ICICI Bank'),
+    ('icici_public_alerts.json', 'ICICI', 'ICICI Bank', true),
     // SBI and SBI Card, known only from public, anonymised alerts so far.
-    ('sbi_public_alerts.json', 'SBI', 'State Bank of India'),
-    ('au_alerts.json', 'AU', 'AU Small Finance Bank'),
-    ('saraswat_alerts.json', 'Saraswat', 'Saraswat Co-operative Bank'),
+    ('sbi_public_alerts.json', 'SBI', 'State Bank of India', true),
+    ('au_alerts.json', 'AU', 'AU Small Finance Bank', false),
+    ('saraswat_alerts.json', 'Saraswat', 'Saraswat Co-operative Bank', false),
+    // The 2026-12-07 batch, every one known only from public alerts.
+    ('axis_public_alerts.json', 'Axis', 'Axis Bank', true),
+    ('kotak_public_alerts.json', 'Kotak', 'Kotak Mahindra Bank', true),
+    ('indusind_public_alerts.json', 'IndusInd', 'IndusInd Bank', true),
+    ('yes_public_alerts.json', 'YES', 'YES Bank', true),
+    ('idfc_public_alerts.json', 'IDFC', 'IDFC FIRST Bank', true),
   ];
-  for (final (file, bankId, bankName) in corpora) {
+  for (final (file, bankId, bankName, publicOnly) in corpora) {
     group('every real alert in $file', () {
       final corpus = ((jsonDecode(
         File('test/fixtures/emails/$file').readAsStringSync(),
@@ -82,10 +91,16 @@ void main() {
               );
             }
             if (expected['ref'] != null) expect(result.upiRef, expected['ref']);
-            // Every template-read row is a clean parse: no review flags, a
+            // Every template-read row is a clean parse: no review flag but
+            // the unconfirmed-format one a public-only template adds, a
             // bank-email provenance line, and an EMAIL: sender that still
-            // files under HDFC Bank.
-            expect(t.reviewReasons, isNull);
+            // files under its bank.
+            final unconfirmed =
+                (expected['unconfirmed'] as bool?) ?? publicOnly;
+            expect(
+              t.reviewReasons,
+              unconfirmed ? ReviewReasons.unconfirmedFormat : isNull,
+            );
             // "SBI email · …", or for SBI Card's own mail "SBI Card email · …".
             expect(t.parseSource, startsWith(bankId));
             expect(t.parseSource, contains(' email · '));

@@ -1,0 +1,220 @@
+{
+  "_about": [
+    "Kotak Mahindra Bank alert shapes known only from public, anonymised alerts (checked 2026-12-07): github.com/akhilnarang/bank-email-parser (MIT, parsers/kotak/*.py, tests/test_new_parsers.py), wording and spacing kept, names, amounts, accounts and references invented in the same shape. kotak_payment_gateway_debit moved here from other_banks.json (Scribd, Apr 2025).",
+    "kotak_upi_payment is NOT a published sample: it is built from the other parser's regex for the Kotak811 UPI payment email, which its tests never exercise. Sender addresses other than bankalerts@kotak.com are assumed.",
+    "Every Kotak template is PUBLIC (EmailAlertParser: Kotak is confirmed: false), so each row goes to the review queue. When a real Kotak email arrives, add it and correct the template if it differs.",
+    "`expected` works as in hdfc_alerts.json."
+  ],
+  "samples": [
+    {
+      "id": "kotak_payment_gateway_debit",
+      "from": "bankalerts@kotak.com",
+      "subject": null,
+      "body": "Dear Customer, As requested, Rs. 550.00 has been debited from your Account No. XX8293 on 15-APR-25 through Kotak Mahindra Payment Gateway vide Ref No. 0227805998 against merchant OSPAYU.",
+      "expected": {
+        "kind": "txn",
+        "type": "debit",
+        "amount": 550.0,
+        "account": "XX8293",
+        "payee": "OSPAYU",
+        "date": "2025-04-15"
+      }
+    },
+    {
+      "id": "kotak_upi_credit",
+      "from": "bankalerts@kotak.com",
+      "subject": null,
+      "body": "Hi 811 Customer, You’ve received a UPI Credit in your Kotak A/c (XX9999). Here's the summary of your transaction: Date: 15-Mar-26 Amount: ₹2500.50 Sender: SAMPLE PERSON NAME UPI Reference Number (RRN): 999888777666 View balance: https://kotak811.com/mbapp/pay",
+      "expected": {
+        "kind": "txn",
+        "type": "credit",
+        "amount": 2500.5,
+        "account": "XX9999",
+        "payee": "sample person name",
+        "date": "2026-03-15",
+        "ref": "999888777666"
+      }
+    },
+    {
+      "id": "kotak_upi_payment",
+      "from": "no-reply@kotak.com",
+      "subject": null,
+      "body": "Dear Customer, You have successfully made a UPI payment of Rs.250.00 towards SAMPLE STORE through the Kotak811 App. UPI ID: samplestore@kotak Date: 15/03/2026 UPI Reference Number: 607412345678",
+      "expected": {
+        "kind": "txn",
+        "type": "debit",
+        "amount": 250.0,
+        "account": null,
+        "payee": "sample store",
+        "date": "2026-03-15",
+        "ref": "607412345678"
+      }
+    },
+    {
+      "id": "kotak_upi_reversal",
+      "from": "bankalerts@kotak.com",
+      "subject": null,
+      "body": "Dear Customer, Rs. 300.00 is credited to your Kotak Bank Account XXXXXX5678 for reversal of UPI transaction NA-a1b2c3d4-e5f6-7890-abcd-ef0123456789. This message was sent by the System :01/04/26 03:17",
+      "expected": {
+        "kind": "txn",
+        "type": "credit",
+        "amount": 300.0,
+        "account": "XX5678",
+        "payee": "upi reversal",
+        "date": "2026-04-01",
+        "time": "03:17:00"
+      }
+    },
+    {
+      "id": "kotak_imps_credit",
+      "from": "bankalerts@kotak.com",
+      "subject": null,
+      "body": "Dear Sample Customer, We wish to inform you that your account xx4521 is credited by Rs. 25000.00 on 12-Apr-2026 for IMPS transaction. Please find the details as below: Sender Name: Test Sender Sender Mobile No: 9190XX1234 IMPS Reference No: 610202772071 Remarks : Test Sender",
+      "expected": {
+        "kind": "txn",
+        "type": "credit",
+        "amount": 25000.0,
+        "account": "XX4521",
+        "payee": "test sender",
+        "date": "2026-04-12"
+      }
+    },
+    {
+      "id": "kotak_neft_credit",
+      "from": "bankalerts@kotak.com",
+      "subject": null,
+      "body": "Dear Customer, Rs. 50000 has been credited to your Kotak Bank a/c XX5678 on 31-MAR-26 via NEFT transaction from Acme Corp. Your Unique Transaction Reference Number (UTR) is: INDBH0000000001234 Details of your transaction: AMOUNT : INR 50000 SENDER : Acme Corp SENDER BRANCH IFSC : INDB0000006 UNIQUE TRANSACTION REFERENCE NUMBER (UTR) : INDBH0000000001234 DATE OF CREDIT : 31-MAR-26",
+      "expected": {
+        "kind": "txn",
+        "type": "credit",
+        "amount": 50000.0,
+        "account": "XX5678",
+        "payee": "acme corp",
+        "date": "2026-03-31"
+      }
+    },
+    {
+      "id": "kotak_nach_debit",
+      "from": "bankalerts@kotak.com",
+      "subject": null,
+      "body": "Dear Customer, Your account XXXXXXXX5678 has been debited towards NACH/ECS transaction as per details below. Beneficiary: IDFC FIRST BANK UMRN Number: KKBK0000000000123456 Amount: Rs.5,000.00 Transaction date : 03/04/2026 This message was sent by the System :03/04/26 10:20",
+      "expected": {
+        "kind": "txn",
+        "type": "debit",
+        "amount": 5000.0,
+        "account": "XX5678",
+        "payee": "idfc first bank",
+        "date": "2026-04-03"
+      }
+    },
+    {
+      "id": "kotak_debit_card",
+      "from": "bankalerts@kotak.com",
+      "subject": null,
+      "body": "Dear Customer, Your transaction of Rs.711.00 on Blinkit using Kotak Bank Debit Card XX4455 on 11/04/2026 15:13:27 from your account XX9912 has been processed. The transaction reference No is 912345678901 & Available balance is Rs.12345.67.",
+      "expected": {
+        "kind": "txn",
+        "type": "debit",
+        "amount": 711.0,
+        "account": "XX4455",
+        "payee": "blinkit",
+        "date": "2026-04-11",
+        "time": "15:13:27"
+      }
+    },
+    {
+      "id": "kotak_debit_card_ist",
+      "from": "bankalerts@kotak.com",
+      "subject": null,
+      "body": "Dear Customer, Your transaction of Rs.5500.50 on SAMPLE MERCHANT using Kotak Bank Debit Card XX9999 on 22/04/2026 22:36:25 IST from your account XX1234 has been processed. The transaction reference No is 987654321098 & Available balance is Rs.8765.43.",
+      "expected": {
+        "kind": "txn",
+        "type": "debit",
+        "amount": 5500.5,
+        "account": "XX9999",
+        "payee": "sample merchant",
+        "date": "2026-04-22",
+        "time": "22:36:25"
+      }
+    },
+    {
+      "id": "kotak_debit_card_refund",
+      "from": "bankalerts@kotak.com",
+      "subject": null,
+      "body": "Dear Customer, Thank you for using Kotak Debit Card. The amount of Rs. 24.00 has been credited to your Kotak Bank Account XXXXXX3782 against your recent Debit Card transaction with RRN 610548800719. This message was sent by the System :16/04/26 14:20",
+      "expected": {
+        "kind": "txn",
+        "type": "credit",
+        "amount": 24.0,
+        "account": "XX3782",
+        "payee": "card refund",
+        "date": "2026-04-16",
+        "time": "14:20:00"
+      }
+    },
+    {
+      "id": "kotak_cc_spend",
+      "from": "creditcardalerts@kotak.com",
+      "subject": null,
+      "body": "Transaction Successful. INR 58 spent at Sample Store on 09/04/26 at 09:01:05 using your Kotak Credit Card x5544. Your available credit limit is INR 50000.5.",
+      "expected": {
+        "kind": "txn",
+        "type": "debit",
+        "amount": 58.0,
+        "account": "XX5544",
+        "payee": "sample store",
+        "date": "2026-04-09",
+        "time": "09:01:05"
+      }
+    },
+    {
+      "id": "kotak_cc_spend_on",
+      "from": "creditcardalerts@kotak.com",
+      "subject": null,
+      "body": "INR 250 spent on Swiggy on 20/03/26 at 18:45:12 using your Kotak Credit Card x1122.",
+      "expected": {
+        "kind": "txn",
+        "type": "debit",
+        "amount": 250.0,
+        "account": "XX1122",
+        "payee": "swiggy",
+        "date": "2026-03-20",
+        "time": "18:45:12"
+      }
+    },
+    {
+      "id": "kotak_card_bill_via_811",
+      "from": "no-reply@kotak.com",
+      "subject": null,
+      "body": "Hello CUSTOMER, Your credit card bill was paid successfully! Bank: ICICI Credit card Card no: **** 4242 Bill amount: ₹2,345 Paid on: 14 March 2024",
+      "expected": {
+        "kind": "txn",
+        "type": "debit",
+        "amount": 2345.0,
+        "account": null,
+        "payee": "credit card bill",
+        "date": "2024-03-14"
+      }
+    },
+    {
+      "id": "ignore_kotak_cc_payment",
+      "from": "creditcardalerts@kotak.com",
+      "subject": null,
+      "body": "Dear Customer, Thank you for your payment of Rs.2537.75 for your Kotak Credit Card ending with xx7291 on 14-Mar-2025. Available credit limit is Rs.85000",
+      "expected": {
+        "kind": "ignore",
+        "why": "the user paying their own card bill; the money left an account they own"
+      }
+    },
+    {
+      "id": "ignore_kotak811_no_direction",
+      "from": "no-reply@kotak.com",
+      "subject": null,
+      "body": "Hello Sample Customer Name, Your transaction for INR 4321.00 has been processed successfully. Here are your transaction details. Transaction ID: Ab3Xy7MnP5QrS9t246UvW8 Amount: INR 4321.00 Status: Successful",
+      "expected": {
+        "kind": "ignore",
+        "why": "names no direction; kept until a real email shows which way the money went"
+      }
+    }
+  ]
+}

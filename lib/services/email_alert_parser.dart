@@ -118,6 +118,12 @@ class EmailAlertParser {
   /// (AppStrings.bankEmailBanks); a test keeps the two in step.
   static List<String> get bankIds => [for (final b in _banks) b.id];
 
+  /// For a bank whose alert mailboxes aren't all known: every mailbox but
+  /// statements and offers. A non-alert email from one still has to match
+  /// one of the bank's exact alert sentences to count.
+  static final RegExp _notStatementsOrOffers = RegExp(
+      r'^(?!e?-?statements?\b)(?!.*(?:offer|newsletter|marketing|promo))');
+
   /// Skip reasons for a trusted bank email this reader cannot read yet
   /// ([EmailAlertResult.mightReadLater]).
   static const String noTemplate = 'no template';
@@ -172,8 +178,8 @@ class EmailAlertParser {
       // not yet seen in a real inbox), so this lists only what to keep OUT:
       // statements and offers. A non-alert email from a kept mailbox still
       // has to match one of ICICI's exact alert sentences to count.
-      alertMailbox: RegExp(
-          r'^(?!e?-?statements?\b)(?!.*(?:offer|newsletter|marketing|promo))'),
+      alertMailbox: _notStatementsOrOffers,
+      confirmed: false,
     ),
     // SBI and SBI Card (a separate company, its own domain). Both file under
     // "State Bank of India", as their SMS do. Mailboxes as for ICICI: all but
@@ -182,15 +188,55 @@ class EmailAlertParser {
       id: 'SBI',
       name: 'State Bank of India',
       domains: ['sbi.co.in', 'sbi.bank.in'],
-      alertMailbox: RegExp(
-          r'^(?!e?-?statements?\b)(?!.*(?:offer|newsletter|marketing|promo))'),
+      alertMailbox: _notStatementsOrOffers,
+      confirmed: false,
     ),
     _EmailBank(
       id: 'SBI Card',
       name: 'State Bank of India',
       domains: ['sbicard.com'],
-      alertMailbox: RegExp(
-          r'^(?!e?-?statements?\b)(?!.*(?:offer|newsletter|marketing|promo))'),
+      alertMailbox: _notStatementsOrOffers,
+      confirmed: false,
+    ),
+    // Axis, Kotak, IndusInd, YES and IDFC FIRST (added 2026-12-07): every
+    // template is PUBLIC, so every row goes to the review queue until a
+    // real email confirms it. Senders seen in public samples: alerts@ on
+    // axis.bank.in and axisbank.com, bankalerts@ and no-reply@kotak.com;
+    // none published for the other three. Mailboxes as for ICICI.
+    _EmailBank(
+      id: 'Axis',
+      name: 'Axis Bank',
+      domains: ['axis.bank.in', 'axisbank.com'],
+      alertMailbox: _notStatementsOrOffers,
+      confirmed: false,
+    ),
+    _EmailBank(
+      id: 'Kotak',
+      name: 'Kotak Mahindra Bank',
+      domains: ['kotak.bank.in', 'kotak.com'],
+      alertMailbox: _notStatementsOrOffers,
+      confirmed: false,
+    ),
+    _EmailBank(
+      id: 'IndusInd',
+      name: 'IndusInd Bank',
+      domains: ['indusind.bank.in', 'indusind.com'],
+      alertMailbox: _notStatementsOrOffers,
+      confirmed: false,
+    ),
+    _EmailBank(
+      id: 'YES',
+      name: 'YES Bank',
+      domains: ['yes.bank.in', 'yesbank.in'],
+      alertMailbox: _notStatementsOrOffers,
+      confirmed: false,
+    ),
+    _EmailBank(
+      id: 'IDFC',
+      name: 'IDFC FIRST Bank',
+      domains: ['idfcfirst.bank.in', 'idfcfirstbank.com'],
+      alertMailbox: _notStatementsOrOffers,
+      confirmed: false,
     ),
     _EmailBank(
       id: 'AU',
@@ -319,7 +365,8 @@ class EmailAlertParser {
       if (match == null) continue;
       final skip = template.skipReason;
       if (skip != null) return EmailAlertResult.skip(skip);
-      final built = template.build(match, body, sender, bank.id, receivedAt);
+      final built = template.build(match, body, sender, bank.id, receivedAt,
+          confirmedBank: bank.confirmed);
       if (built != null) return built;
     }
 
@@ -452,7 +499,10 @@ class EmailAlertParser {
 
   // ── HDFC's email sentences ──────────────────────────────────────────────
 
-  static const String _amt = r'(?:Rs\.?|INR)\s*(?:INR\s*)?(?<amount>[\d,]+(?:\.\d+)?)';
+  /// "Rs.20.00", "Rs. INR 1,94,682.00", "INR 58210", "₹2,500.50" (Kotak),
+  /// and YES Bank's leading-dot "INR .05".
+  static const String _amt =
+      r'(?:Rs\.?|INR|₹)\s*(?:INR\s*)?(?<amount>\d[\d,]*(?:\.\d+)?|\.\d+)';
 
   /// ICICI writes dates two ways: "Dec 06, 2026" and "06-Dec-26".
   static const String _iciciDate =
@@ -522,6 +572,7 @@ class EmailAlertParser {
         '$_amt has been debited from your HDFC Bank RuPay Credit Card '
             r'(?:ending )?X*(?<acct>\d{4}) to (?:VPA )?(?<vpa>[^\s@]+@\S+)'
             r'(?: (?<payee>.+?))? on (?<date>\d{2}-\d{2}-\d{2,4})',
+        confirmed: false,
       ),
       // PUBLIC. "INR 10,000.00 has been debited from your account ending
       //  xxxxxxxxxx1234 on 15-01-26 and credited to the account ending
@@ -533,6 +584,7 @@ class EmailAlertParser {
             r'on (?<date>\d{2}-\d{2}-\d{2,4}) and credited to the account '
             r'ending X*(?<benef>\d{4}) via IMPS',
         payeeFrom: (m) => 'IMPS to A/c XX${m.namedGroup('benef')}',
+        confirmed: false,
       ),
       // PUBLIC. Net-banking payments to a saved payee, with and without the
       // rail named: "Rs. 1234.56 has been deducted from your HDFC Bank
@@ -546,6 +598,7 @@ class EmailAlertParser {
         '$_amt has been deducted from your (?:HDFC Bank account|Account No\\.?) '
             r'ending in X*(?<acct>\d{4}) for a transfer to payee (?<payee>.+?) '
             r'(?:via (?:NEFT|IMPS|RTGS) using|via) HDFC Bank',
+        confirmed: false,
       ),
       // "You have successfully initiated RTGS transaction of Rs. 260000 from
       //  your HDFC Bank A/c XX9463 for a transfer to payee Jay BOI using HDFC
@@ -592,6 +645,7 @@ class EmailAlertParser {
             'amount of $_amt has been deducted from your account ending '
             r'X*(?<acct>\d{4})?',
         payeeFrom: (m) => 'Cheque ${m.namedGroup('chq')}',
+        confirmed: false,
       ),
       // PUBLIC. Into the user's own small-savings account: "You have
       //  transferred Rs. 1,00,000.00 to your PPF/Sukanya Samriddhi Yojana
@@ -606,6 +660,7 @@ class EmailAlertParser {
         // The scheme as the bank writes it: name cleaning would make it "Ppf".
         payeeFrom: (m) => m.namedGroup('payee')!.trim(),
         category: 'Investments',
+        confirmed: false,
       ),
       // "Rs. INR 1,94,682.00 is deducted from your account ending XX9463 and
       //  added to FLYWIRE TXN RFX 161126FLYT09602 account on 16-NOV-2026."
@@ -645,6 +700,7 @@ class EmailAlertParser {
             r'(?<acct>\d{4})\s*\.\s*You made a transaction of '
             '$_amt at (?<payee>.+?) on '
             r'(?<date>\d{2}-\d{2}-\d{4}) (?<time>\d{2}:\d{2}:\d{2})',
+        confirmed: false,
       ),
       // "A transaction reversal of Rs. 484.00 has been initiated to your HDFC
       //  Bank Credit Card ending 7471 From Merchant: MYNTRA Date Time:
@@ -893,7 +949,376 @@ class EmailAlertParser {
             EmailAlertParser._saraswatParticulars(m.namedGroup('payee')),
       ),
     ],
+    // ── Banks known only from public samples (2026-12-07) ────────────────
+    // Every template below is PUBLIC: from github.com/akhilnarang/
+    // bank-email-parser (MIT; anonymised real alerts in its tests) or from
+    // emails people posted, pinned by <bank>_public_alerts.json. The bank is
+    // `confirmed: false`, so each row goes to the review queue. Foreign-
+    // currency card spends (IDFC's "SGD 100.00") match nothing on purpose:
+    // the row would store the figure as rupees.
+    'Axis': [
+      // Today's account alert, a label/value table: "Amount Debited: INR
+      //  20.00 Account Number: XX3113 Date & Time: 07-12-25, 19:12:55 IST
+      //  Transaction Info: UPI/P2M/534127047337/Guddo". "Amount Credited"
+      // is assumed to mirror it.
+      for (final (dir, type) in [
+        ('Debited', TransactionType.debit),
+        ('Credited', TransactionType.credit),
+      ])
+        _EmailTemplate(
+          'Account ${dir == 'Debited' ? 'debit' : 'credit'}',
+          type,
+          'Amount $dir\\s*:\\s*$_amt\\s*Account Number\\s*:\\s*X*\\d*?'
+              r'(?<acct>\d{4})\s*Date\s*&\s*Time\s*:\s*'
+              r'(?<date>\d{2}-\d{2}-\d{2,4}),?\s*(?<time>\d{1,2}:\d{2}:\d{2})'
+              r'(?:\s*IST)?\s*Transaction Info\s*:\s*(?<payee>.+?)'
+              r'(?:\s+(?:Available|If this|If you|Please|Call|Regards|Always|'
+              r'Thank|Team|In case|For any)\b|$)',
+          payeeFrom: (m) =>
+              EmailAlertParser._iciciInfoName(m.namedGroup('payee')),
+        ),
+      // The older sentence: "We wish to inform you that INR 3000.00 has been
+      //  debited from your A/c no. XX138884 on 29-11-2025 23:33:41 at
+      //  PUR/CAU REVENUE".
+      for (final (dir, type) in [
+        ('debited from', TransactionType.debit),
+        ('credited to', TransactionType.credit),
+      ])
+        _EmailTemplate(
+          'Account ${dir.startsWith('debit') ? 'debit' : 'credit'}',
+          type,
+          '$_amt has been $dir your A/c no\\.? X*\\d*?(?<acct>\\d{4}) on '
+              r'(?<date>\d{2}-\d{2}-\d{4}) (?<time>\d{1,2}:\d{2}:\d{2}) at '
+              r'(?<payee>.+?)(?:\.\s|\.?$|\s+(?:Available|Please|If |Call)\b)',
+          // "PUR/" (a card purchase) and similar codes come before the
+          // merchant; a UPI narration keeps its own reader.
+          payeeFrom: (m) => EmailAlertParser._iciciInfoName(m
+              .namedGroup('payee')!
+              .replaceFirst(RegExp(r'^(?!UPI/)[A-Z]{2,5}/(?=[A-Za-z])'), '')),
+        ),
+      // Credit card, label/value card. A reversal carries "Transaction
+      // Status: REVERSED"; a spend carries no status at all. A status this
+      // reader doesn't know matches neither, so it is never guessed into a
+      // spend (the other parser's lesson: a reversal booked as a spend
+      // counts the money twice).
+      _EmailTemplate(
+        'Credit card refund',
+        TransactionType.credit,
+        r'Transaction Amount\s*:\s*' '$_amt'
+            r'\s*Merchant Name\s*:\s*(?<payee>.+?)\s*Axis Bank Credit Card No\.?'
+            r'\s*X*(?<acct>\d{4})\s*Date\s*&\s*Time\s*:\s*'
+            r'(?<date>\d{2}-\d{2}-\d{2,4}),?\s*(?<time>\d{1,2}:\d{2}:\d{2})'
+            r'(?:\s*IST)?\s*Transaction Status\s*:\s*REVERSED\b',
+        category: 'Refund',
+      ),
+      _EmailTemplate(
+        'Credit card',
+        TransactionType.debit,
+        r'^(?!.*\bTransaction Status\b).*?Transaction Amount\s*:\s*'
+            '$_amt'
+            r'\s*Merchant Name\s*:\s*(?<payee>.+?)\s*Axis Bank Credit Card No\.?'
+            r'\s*X*(?<acct>\d{4})\s*Date\s*&\s*Time\s*:\s*'
+            r'(?<date>\d{2}-\d{2}-\d{2,4}),?\s*(?<time>\d{1,2}:\d{2}:\d{2})',
+      ),
+    ],
+    'Kotak': [
+      // Kotak811 UPI payment. From the other parser's regex only, no sample:
+      // "You have successfully made a UPI payment of Rs.250.00 towards
+      //  SAMPLE STORE through the Kotak811 App." The reference, when the
+      // email has one ("UPI Reference Number: …"), is read by [_upiRefIn].
+      _EmailTemplate(
+        'UPI debit',
+        TransactionType.debit,
+        'successfully made a UPI payment of $_amt towards (?<payee>.+?) '
+            r'through the Kotak811 App(?:.*?\bDate\s*:\s*'
+            r'(?<date>\d{2}/\d{2}/\d{4}))?',
+      ),
+      // "You've received a UPI Credit in your Kotak A/c (XX9999). Here's the
+      //  summary of your transaction: Date: 15-Mar-26 Amount: ₹2500.50
+      //  Sender: SAMPLE PERSON NAME UPI Reference Number (RRN): 999888777666"
+      _EmailTemplate(
+        'UPI credit',
+        TransactionType.credit,
+        r'received a UPI Credit in your Kotak A/c\s*\(\s*X*(?<acct>\d{3,6})\s*\)'
+            r'.*?\bDate\s*:\s*(?<date>\d{1,2}-[A-Za-z]{3}-\d{2,4})\s*'
+            r'\bAmount\s*:\s*' '$_amt'
+            r'\s*\bSender\s*:\s*(?<payee>.{1,80}?)\s*'
+            r'UPI Reference Number\s*\(RRN\)\s*:\s*(?<ref>\d{12})',
+      ),
+      // "Rs. 300.00 is credited to your Kotak Bank Account XXXXXX5678 for
+      //  reversal of UPI transaction NA-…. This message was sent by the
+      //  System :01/04/26 03:17" — a failed UPI payment's money back.
+      _EmailTemplate(
+        'UPI reversal',
+        TransactionType.credit,
+        '$_amt is credited to your Kotak Bank Account X*(?<acct>\\d{3,6}) '
+            r'for reversal of UPI transaction \S+?\.?'
+            r'(?:.*?sent by the System\s*:\s*(?<date>\d{2}/\d{2}/\d{2})\s+'
+            r'(?<time>\d{2}:\d{2}))?',
+        payeeFrom: (_) => 'UPI Reversal',
+        category: 'Refund',
+      ),
+      // "your account xx4521 is credited by Rs. 25000.00 on 12-Apr-2026 for
+      //  IMPS transaction. … Sender Name: Test Sender Sender Mobile No: …"
+      _EmailTemplate(
+        'IMPS credit',
+        TransactionType.credit,
+        r'your account X*(?<acct>\d{3,6}) is credited by '
+            '$_amt on '
+            r'(?<date>\d{1,2}-[A-Za-z]{3}-\d{2,4}) for IMPS transaction'
+            r'(?:.*?Sender Name\s*:\s*(?<payee>.+?)\s*'
+            r'(?:Sender Mobile|IMPS Reference|Remarks|$))?',
+      ),
+      // "Rs. 50000 has been credited to your Kotak Bank a/c XX5678 on
+      //  31-MAR-26 via NEFT transaction from Acme Corp."
+      _EmailTemplate(
+        'NEFT credit',
+        TransactionType.credit,
+        '$_amt has been credited to your Kotak Bank a/c X*(?<acct>\\d{3,6}) '
+            r'on (?<date>\d{1,2}-[A-Za-z]{3}-\d{2,4}) via NEFT transaction '
+            r'from (?<payee>.+?)\.(?:\s|$)',
+      ),
+      // "Your account XXXXXXXX5678 has been debited towards NACH/ECS
+      //  transaction as per details below. Beneficiary: IDFC FIRST BANK UMRN
+      //  Number: … Amount: Rs.5,000.00 Transaction date : 03/04/2026"
+      _EmailTemplate(
+        'NACH debit',
+        TransactionType.debit,
+        r'Your account X*(?<acct>\d{3,6}) has been debited towards NACH/ECS '
+            r'transaction.*?(?:Beneficiary\s*:\s*(?<payee>.+?)\s+UMRN Number'
+            r'.*?)?Amount\s*:\s*' '$_amt'
+            r'(?:.*?Transaction date\s*:\s*(?<date>\d{2}/\d{2}/\d{4}))?',
+      ),
+      // "As requested, Rs. 550.00 has been debited from your Account No.
+      //  XX8293 on 15-APR-25 through Kotak Mahindra Payment Gateway vide Ref
+      //  No. 0227805998 against merchant OSPAYU."
+      _EmailTemplate(
+        'Account debit',
+        TransactionType.debit,
+        '$_amt has been debited from your Account No\\.? X*(?<acct>\\d{3,6}) '
+            r'on (?<date>\d{1,2}-[A-Za-z]{3}-\d{2,4}) through .+? vide Ref '
+            r'No\.? \S+ against merchant (?<payee>.+?)\.?(?:\s|$)',
+      ),
+      // Debit card: "Your transaction of Rs.711.00 on Blinkit using Kotak
+      //  Bank Debit Card XX4455 on 11/04/2026 15:13:27 from your account
+      //  XX9912 has been processed." The card is the account, as for HDFC's
+      //  debit-card email, so the SMS for the same spend pairs with it.
+      _EmailTemplate(
+        'Debit card',
+        TransactionType.debit,
+        'Your transaction of $_amt (?:on|at) (?<payee>.+?) using Kotak Bank '
+            r'(?:Debit|Credit) Card X*(?<acct>\d{4}) on '
+            r'(?<date>\d{2}/\d{2}/\d{2,4}) (?<time>\d{1,2}:\d{2}:\d{2})'
+            r'(?: [A-Z]{2,4})? from your account X*\d{3,6} has been processed',
+      ),
+      // "The amount of Rs. 24.00 has been credited to your Kotak Bank Account
+      //  XXXXXX3782 against your recent Debit Card transaction with RRN …"
+      _EmailTemplate(
+        'Debit card refund',
+        TransactionType.credit,
+        r'The amount of '
+            '$_amt has been credited to your Kotak Bank Account '
+            r'X*(?<acct>\d{3,6}) against your recent Debit Card transaction'
+            r'(?:.*?sent by the System\s*:\s*(?<date>\d{2}/\d{2}/\d{2})\s+'
+            r'(?<time>\d{2}:\d{2}))?',
+        payeeFrom: (_) => 'Card Refund',
+        category: 'Refund',
+      ),
+      // Credit card: "INR 58 spent at Sample Store on 09/04/26 at 09:01:05
+      //  using your Kotak Credit Card x5544." (also "spent on Swiggy").
+      _EmailTemplate(
+        'Credit card',
+        TransactionType.debit,
+        '$_amt spent (?:at|on) (?<payee>.+?) on (?<date>\\d{2}/\\d{2}/\\d{2,4}) '
+            r'at (?<time>\d{1,2}:\d{2}:\d{2}) using your Kotak (?:Credit|Debit) '
+            r'Card X*(?<acct>\d{4})',
+      ),
+      // Paying a card bill from the Kotak account through Kotak811: "Your
+      //  credit card bill was paid successfully! Bank: ICICI Credit card Card
+      //  no: **** 4242 Bill amount: ₹2,345 Paid on: 14 March 2024". Money
+      // leaving the account, read as Saraswat's card autodebit is.
+      _EmailTemplate(
+        'Card bill',
+        TransactionType.debit,
+        r'credit card bill was paid successfully!?\s*Bank\s*:\s*.+?\s*'
+            r'Card no\s*:\s*[*X\s]*\d{4}\s*Bill amount\s*:\s*'
+            '$_amt'
+            r'\s*Paid on\s*:\s*(?<date>\d{1,2} [A-Za-z]+ \d{4})',
+        payeeFrom: (_) => 'Credit Card Bill',
+      ),
+      // Paying the Kotak credit card itself — not income, as for AU: "Thank
+      //  you for your payment of Rs.2537.75 for your Kotak Credit Card ending
+      //  with xx7291 on 14-Mar-2025."
+      _EmailTemplate.skip(
+        'card bill payment',
+        r'Thank you for your payment of (?:Rs\.?|INR|₹)\s*[\d,.]+ for your '
+            r'Kotak Credit Card',
+      ),
+      // Not read: Kotak811's "Your transaction for INR 4321.00 has been
+      // processed successfully" and its "Transaction Successful" grid. The
+      // other parser books the first as a debit and the second as a credit;
+      // they name no direction, so they wait for a real email.
+    ],
+    // IndusInd: no sample anywhere, so each shape is built from the other
+    // parser's regex alone — the weakest of this batch.
+    'IndusInd': [
+      // "Your IndusInd Bank Account 1234XXXX5678 has been Debited for INR
+      //  250.00 towards UPI/612345678901/DR/RAVI KUM/HDFC/ravi@okhdfc. The
+      //  balance available in your Account is INR …"
+      for (final (dir, type) in [
+        ('Debited', TransactionType.debit),
+        ('Credited', TransactionType.credit),
+      ])
+        _EmailTemplate(
+          'Account ${dir == 'Debited' ? 'debit' : 'credit'}',
+          type,
+          r'IndusInd (?:Bank )?Account (?:No\.\s*)?[\dX]*?(?<acct>\d{4}) '
+              'has been $dir for $_amt towards (?<payee>.+?)'
+              r'\.\s*(?:The balance|Call\s|$)',
+          payeeFrom: (m) =>
+              EmailAlertParser._indusindNarration(m.namedGroup('payee')),
+        ),
+      // "A transaction on your IndusInd Bank Credit Card ending 1234 for INR
+      //  500.00 on 15-01-2026 10:30:00 am at SAMPLE MERCHANT is Approved."
+      _EmailTemplate(
+        'Credit card',
+        TransactionType.debit,
+        r'transaction on your IndusInd Bank Credit Card ending (?<acct>\d{4}) '
+            'for $_amt on '
+            r'(?<date>\d{2}-\d{2}-\d{4}) (?<time>\d{1,2}:\d{2}:\d{2}\s*[ap]\.?m\.?) '
+            r'at (?<payee>.+?) is Approved',
+      ),
+      _EmailTemplate.skip(
+        'card bill payment',
+        r'Payment of (?:Rs\.?|INR|₹)\s*[\d,.]+ towards your IndusInd Bank '
+            r'Credit Card',
+      ),
+    ],
+    'YES': [
+      // "INR 1,234.56 has been spent on your YES BANK Credit Card ending with
+      //  1234 at SAMPLE MERCHANT on 15-01-2026 at 08:30:15 pm."
+      _EmailTemplate(
+        'Credit card',
+        TransactionType.debit,
+        '$_amt has been spent on your YES BANK Credit Card ending with '
+            r'(?<acct>\d{4}) at (?<payee>.+?) on (?<date>\d{2}-\d{2}-\d{4}) at '
+            r'(?<time>\d{1,2}:\d{2}:\d{2}\s*[ap]\.?m\.?)',
+      ),
+      // "An amount of INR 4,321.00 has been credited to your A/C. No. XX9999
+      //  on 15-JAN-2026 09:15:45 on account of NEFT:SAMP0000000000/From:Mr.
+      //  JANE DOE. Available Balance on …" — and "debited to your A/C".
+      for (final (dir, type) in [
+        ('debited', TransactionType.debit),
+        ('credited', TransactionType.credit),
+      ])
+        _EmailTemplate(
+          'Account ${dir == 'debited' ? 'debit' : 'credit'}',
+          type,
+          'An amount of $_amt has been $dir (?:to|from) your\\s+A/C\\.?\\s*'
+              r'No\.?\s*X*(?<acct>\d{3,6}) on '
+              r'(?<date>\d{1,2}-[A-Za-z]{3}-\d{2,4})(?:\s+(?<time>\d{2}:\d{2}:\d{2}))?'
+              r' on account of (?<payee>.+?)(?:\.?\s+(?:Available Balance|For any '
+              r'clarifications|This service)|\.?$)',
+          payeeFrom: (m) => EmailAlertParser._yesNarration(m.namedGroup('payee')),
+        ),
+      // The second email about an RTGS the account alert already recorded:
+      // "RTGS Transaction with reference number … for INR 12,345.00 has been
+      //  credited to the beneficiary account number …". As HDFC's.
+      _EmailTemplate.skip(
+        'repeat notice',
+        r'RTGS Transaction with reference number \S+ for INR [\d,.]+ has been '
+            r'credited to the beneficiary',
+      ),
+    ],
+    'IDFC': [
+      // "Transaction Successful! INR 100.00 spent on your IDFC FIRST BANK
+      //  Credit Card ending XX0000 at SAMPLE MERCHANT on 01 SEP 2026."
+      _EmailTemplate(
+        'Credit card',
+        TransactionType.debit,
+        '$_amt spent on your IDFC FIRST BANK Credit Card ending '
+            r'X*(?<acct>\d{4}) at (?<payee>.+?) on '
+            r'(?<date>\d{1,2} [A-Za-z]{3,9} \d{4})',
+      ),
+      // "Transaction of INR 500.00 done at SAMPLE MERCHANT on 15 JAN 2026 has
+      //  been reversed to your IDFC FIRST Bank Credit Card ending XX0000."
+      _EmailTemplate(
+        'Credit card refund',
+        TransactionType.credit,
+        'Transaction of $_amt done at (?<payee>.+?) on '
+            r'(?<date>\d{1,2} [A-Za-z]{3,9} \d{4}) has been reversed to your '
+            r'IDFC FIRST Bank Credit Card ending X*(?<acct>\d{4})',
+        category: 'Refund',
+      ),
+      // Account alerts. From the other parser's regex and docstring only, no
+      // sample: "Your A/C XXXXXXX1234 has been credited with INR 50,000.00 on
+      //  15-01-2026 10:30:00 vide RTGS payment reference … received from
+      //  ACME LTD." / "… debited by INR … paid to …". A 12-digit reference
+      // is a UPI one, kept for pairing with the SMS.
+      _EmailTemplate(
+        'Account credit',
+        TransactionType.credit,
+        r'Your A/C X*\d*?(?<acct>\d{4}) has been credited with '
+            '$_amt on '
+            r'(?<date>\d{2}-\d{2}-\d{4})\s+(?<time>\d{2}:\d{2}:\d{2}) vide \w+ '
+            r'payment reference (?:(?<ref>\d{12})\b|\S+) received from '
+            r'(?<payee>.+?)\.(?:\s|$)',
+      ),
+      _EmailTemplate(
+        'Account debit',
+        TransactionType.debit,
+        r'Your A/C X*\d*?(?<acct>\d{4}) has been debited by '
+            '$_amt on '
+            r'(?<date>\d{2}-\d{2}-\d{4})\s+(?<time>\d{2}:\d{2}:\d{2}) vide \w+ '
+            r'payment reference (?:(?<ref>\d{12})\b|\S+) paid to '
+            r'(?<payee>.+?)\.(?:\s|$)',
+      ),
+      // Paying the IDFC card itself: "Payment of Rs. 1,234.56 was received on
+      //  your FIRST Wealth Credit Card…" / "… was credited towards your IDFC
+      //  FIRST Bank Credit Card…". Not income.
+      _EmailTemplate.skip(
+        'card bill payment',
+        r'Payment of (?:Rs\.?|INR|₹)\s*[\d,.]+ was (?:received on|credited '
+            r'towards) your .{0,40}?Credit Card',
+      ),
+      // "Your beneficiary NAME has received ₹12,345.00 … via NEFT UTR …": the
+      // second email about a transfer the account alert (or SMS) recorded.
+      _EmailTemplate.skip(
+        'repeat notice',
+        r'Your beneficiary .+? has received (?:Rs\.?|INR|₹)',
+      ),
+    ],
   };
+
+  /// The payee in a YES Bank account alert's "on account of …":
+  /// "NEFT:SAMP0000000000/From:Mr. JANE DOE", "IMPS:600000000000/Mr JANE
+  /// DOE", "RTGS:YESBR…/Mr JANE DOE" → the name; anything else ("CHQ DEP
+  /// TESTBANK 14-JAN-26 …") is read as a narration.
+  static String? _yesNarration(String? info) {
+    if (info == null || info.trim().isEmpty) return null;
+    final rail = RegExp(r'^(?:RTGS|NEFT|IMPS):[A-Z0-9]{8,}/(?:From:)?(.+)$',
+            caseSensitive: false)
+        .firstMatch(info.trim());
+    if (rail != null) return _cleanPayee(rail.group(1));
+    return _iciciInfoName(info);
+  }
+
+  /// The payee in an IndusInd account alert's "towards …":
+  /// "UPI/612345678901/DR/RAVI KUM/HDFC/ravi@okhdfc" → the (cut) name;
+  /// `N/<UTR>/<IFSC>/<NAME>` (NEFT) → the name; anything else is read as a
+  /// narration.
+  static String? _indusindNarration(String? info) {
+    if (info == null || info.trim().isEmpty) return null;
+    final s = info.trim();
+    final upi = RegExp(r'^UPI/\d{6,}/(?:DR|CR)/([^/]+)', caseSensitive: false)
+        .firstMatch(s);
+    if (upi != null) return _cleanPayee(upi.group(1));
+    final neft = RegExp(r'^N/[^/]+/[A-Z]{4}0[A-Z0-9]{6}/([^/]+)',
+            caseSensitive: false)
+        .firstMatch(s);
+    if (neft != null) return _cleanPayee(neft.group(1));
+    return _iciciInfoName(s);
+  }
 
   /// Saraswat's transaction table, flattened, for one direction.
   static String _saraswatTable(String direction) =>
@@ -918,6 +1343,8 @@ class EmailAlertParser {
 
   static String? _upiRefIn(String body) => RegExp(
         r'(?:UPI transaction reference (?:no\.?:?|number is)|UPI Reference No\.?:?'
+        // Kotak: "UPI Reference Number (RRN): 999888777666".
+        r'|UPI Reference Number(?:\s*\(RRN\))?\s*:?'
         // ICICI's narration: "Info: UPI/633712345678/NAME/…", also with the
         // payment kind first: "UPI/P2A/730609020693/…".
         r'|\bUPI[/:-](?:P2[AM][/:-])?)'
@@ -1096,6 +1523,12 @@ class _EmailTemplate {
   /// ("RTGS to A/c XX7848").
   final String? Function(RegExpMatch m)? payeeFrom;
 
+  /// False for a PUBLIC shape in a bank whose other templates come from
+  /// real email: its rows go to the review queue
+  /// ([ReviewReasons.unconfirmedFormat]). A bank known only from public
+  /// samples says so once, in [_EmailBank.confirmed].
+  final bool confirmed;
+
   _EmailTemplate(
     this.rail,
     this.type,
@@ -1103,6 +1536,7 @@ class _EmailTemplate {
     this.payeeIsNarration = false,
     this.category,
     this.payeeFrom,
+    this.confirmed = true,
   })  : pattern = RegExp(pattern, caseSensitive: false),
         skipReason = null;
 
@@ -1114,6 +1548,7 @@ class _EmailTemplate {
         payeeIsNarration = false,
         category = null,
         payeeFrom = null,
+        confirmed = true,
         skipReason = reason;
 
   String? _group(RegExpMatch m, String name) =>
@@ -1124,8 +1559,9 @@ class _EmailTemplate {
     String body,
     String sender,
     String bank,
-    DateTime receivedAt,
-  ) {
+    DateTime receivedAt, {
+    bool confirmedBank = true,
+  }) {
     final amount =
         double.tryParse((_group(m, 'amount') ?? '').replaceAll(',', ''));
     if (amount == null || amount <= 0) return null;
@@ -1159,6 +1595,12 @@ class _EmailTemplate {
         ((named == null || rawPayee == null)
             ? null
             : SmsParserService.detectCategoryForName(rawPayee));
+    final reasons = [
+      if (payeeUnknown) ReviewReasons.payeeUnknown,
+      // Read with a shape known only from someone else's email: it goes to
+      // the review queue until a real one confirms the template.
+      if (!confirmed || !confirmedBank) ReviewReasons.unconfirmedFormat,
+    ];
 
     return EmailAlertResult._(
       TransactionModel(
@@ -1173,7 +1615,7 @@ class _EmailTemplate {
         category: category,
         isClassified: category != null,
         parseSource: '$bank email · $rail',
-        reviewReasons: payeeUnknown ? ReviewReasons.payeeUnknown : null,
+        reviewReasons: reasons.isEmpty ? null : reasons.join(','),
       ),
       _group(m, 'ref') ?? EmailAlertParser._upiRefIn(body),
       null,
@@ -1195,10 +1637,17 @@ class _EmailBank {
   /// Which mailboxes on those domains send transaction alerts.
   final RegExp alertMailbox;
 
+  /// False while every template of this bank comes from someone else's
+  /// published email, none from a real one in a Budgetify user's mailbox:
+  /// all its rows go to the review queue. Set it true when real mail
+  /// confirms the templates (and mark any still unconfirmed one by one).
+  final bool confirmed;
+
   const _EmailBank({
     required this.id,
     required this.name,
     required this.domains,
     required this.alertMailbox,
+    this.confirmed = true,
   });
 }

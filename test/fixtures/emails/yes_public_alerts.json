@@ -1,0 +1,109 @@
+{
+  "_about": [
+    "YES Bank alert shapes known only from public, anonymised alerts (checked 2026-12-07): github.com/akhilnarang/bank-email-parser (MIT, parsers/yesbank.py, tests/test_new_parsers.py), wording and spacing kept, names, amounts, accounts and references invented in the same shape. No sender address is published; alerts@yes.bank.in is assumed.",
+    "Every YES template is PUBLIC (EmailAlertParser: YES is confirmed: false), so each row goes to the review queue. When a real YES Bank email arrives, add it and correct the template if it differs.",
+    "`expected` works as in hdfc_alerts.json."
+  ],
+  "samples": [
+    {
+      "id": "yes_cc_spend",
+      "from": "alerts@yes.bank.in",
+      "subject": null,
+      "body": "Dear Cardmember, INR 1,234.56 has been spent on your YES BANK Credit Card ending with 1234 at SAMPLE MERCHANT on 15-01-2026 at 08:30:15 pm. Avl Bal INR 50,000.00.",
+      "expected": {
+        "kind": "txn",
+        "type": "debit",
+        "amount": 1234.56,
+        "account": "XX1234",
+        "payee": "sample merchant",
+        "date": "2026-01-15",
+        "time": "20:30:15"
+      }
+    },
+    {
+      "id": "yes_cc_spend_paise",
+      "from": "alerts@yes.bank.in",
+      "subject": null,
+      "body": "INR .05 has been spent on your YES BANK Credit Card ending with 4321 at SAMPLE MERCHANT on 19-04-2026 at 06:16:16 pm. Avl Bal INR 332,890.87.",
+      "expected": {
+        "kind": "txn",
+        "type": "debit",
+        "amount": 0.05,
+        "account": "XX4321",
+        "payee": "sample merchant",
+        "date": "2026-04-19",
+        "time": "18:16:16"
+      }
+    },
+    {
+      "id": "yes_cheque_credit",
+      "from": "alerts@yes.bank.in",
+      "subject": null,
+      "body": "Dear Customer, An amount of INR 4,321.00 has been credited to your A/C. No. XX9999 on 15-JAN-2026 09:15:45 on account of CHQ DEP TESTBANK 14-JAN-26 TEST BRANCH JANE DOE. Available Balance on 15-JAN-26 is INR 8,765.43 and Total available balance (including linked deposits and Limit) is INR 8,765.43.",
+      "expected": {
+        "kind": "txn",
+        "type": "credit",
+        "amount": 4321.0,
+        "account": "XX9999",
+        "payee": "chq dep",
+        "date": "2026-01-15",
+        "time": "09:15:45"
+      }
+    },
+    {
+      "id": "yes_neft_credit",
+      "from": "alerts@yes.bank.in",
+      "subject": null,
+      "body": "An amount of INR 12,345.00 has been credited to your A/C. No. XX0000 on 01-JAN-2026 10:20:30 on account of NEFT:SAMP0000000000/From:Mr. JANE DOE.",
+      "expected": {
+        "kind": "txn",
+        "type": "credit",
+        "amount": 12345.0,
+        "account": "XX0000",
+        "payee": "jane doe",
+        "date": "2026-01-01",
+        "time": "10:20:30"
+      }
+    },
+    {
+      "id": "yes_imps_credit",
+      "from": "alerts@yes.bank.in",
+      "subject": null,
+      "body": "An amount of INR 12,345.00 has been credited to your A/C. No. XX0000 on 01-JAN-2026 10:20:30 on account of IMPS:600000000000/Mr JANE DOE.",
+      "expected": {
+        "kind": "txn",
+        "type": "credit",
+        "amount": 12345.0,
+        "account": "XX0000",
+        "payee": "jane doe",
+        "date": "2026-01-01",
+        "time": "10:20:30"
+      }
+    },
+    {
+      "id": "yes_rtgs_debit",
+      "from": "alerts@yes.bank.in",
+      "subject": null,
+      "body": "An amount of INR 12,345.00 has been debited to your A/C. No. XX0000 on 21-AUG-2026 10:20:30 on account of RTGS:YESBR9999010100000000/Mr JANE DOE Available Balance on 21-AUG-26 is INR 23,456.78 and Total available balance (including linked deposits and Limit) is INR 23,456.78.",
+      "expected": {
+        "kind": "txn",
+        "type": "debit",
+        "amount": 12345.0,
+        "account": "XX0000",
+        "payee": "jane doe",
+        "date": "2026-08-21",
+        "time": "10:20:30"
+      }
+    },
+    {
+      "id": "ignore_yes_rtgs_completed",
+      "from": "alerts@yes.bank.in",
+      "subject": null,
+      "body": "Dear Sir/Madam, Greetings from YES Bank. RTGS Transaction with reference number YESBR9999010100000000 for INR 12,345.00 has been credited to the beneficiary account number XXXXXXX9999 on 21-08-2026 at 10:20:30.",
+      "expected": {
+        "kind": "ignore",
+        "why": "the second email about an RTGS the account alert already recorded; reading both would count it twice"
+      }
+    }
+  ]
+}

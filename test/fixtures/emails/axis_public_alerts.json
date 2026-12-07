@@ -1,0 +1,107 @@
+{
+  "_about": [
+    "Axis Bank alert shapes known only from public, anonymised alerts (checked 2026-12-07). The two account alerts moved here from other_banks.json (Scribd uploads, Dec 2024 / Dec 2025 / Nov 2025; see docs/email-alert-formats.md). The credit-card spend and reversal are the label/value card in github.com/akhilnarang/bank-email-parser (MIT, parsers/axis.py, tests/test_new_parsers.py), flattened as htmlToText gives it.",
+    "axis_upi_credit_assumed is NOT from any source: it assumes 'Amount Credited' mirrors the real 'Amount Debited' table. Names, amounts, accounts and references are invented in the published shape; the credit-card sender address is assumed.",
+    "Every Axis template is PUBLIC (EmailAlertParser: Axis is confirmed: false), so each row goes to the review queue. When a real Axis email arrives, add it and correct the template if it differs.",
+    "`expected` works as in hdfc_alerts.json."
+  ],
+  "samples": [
+    {
+      "id": "axis_upi_p2m_debit",
+      "from": "alerts@axis.bank.in",
+      "subject": "INR 20.00 was debited from your A/c no. XX3113",
+      "body": "Dear Customer, Here's the summary of your transaction: Amount Debited: INR 20.00 Account Number: XX3113 Date & Time: 07-12-25, 19:12:55 IST Transaction Info: UPI/P2M/534127047337/Guddo",
+      "expected": {
+        "kind": "txn",
+        "type": "debit",
+        "amount": 20.0,
+        "account": "XX3113",
+        "payee": "Guddo",
+        "date": "2025-12-07",
+        "time": "19:12:55",
+        "ref": "534127047337"
+      }
+    },
+    {
+      "id": "axis_upi_credit_assumed",
+      "from": "alerts@axis.bank.in",
+      "subject": "INR 1,500.00 was credited to your A/c no. XX3113",
+      "body": "Dear Customer, Here's the summary of your transaction: Amount Credited: INR 1,500.00 Account Number: XX3113 Date & Time: 08-12-25, 09:05:10 IST Transaction Info: UPI/P2A/534200001234/RAVI KUMAR",
+      "expected": {
+        "kind": "txn",
+        "type": "credit",
+        "amount": 1500.0,
+        "account": "XX3113",
+        "payee": "Ravi Kumar",
+        "date": "2025-12-08",
+        "time": "09:05:10",
+        "ref": "534200001234"
+      }
+    },
+    {
+      "id": "axis_debit_old_template",
+      "from": "alerts@axisbank.com",
+      "subject": "Notification from Axis Bank",
+      "body": "Dear Customer, Thank you for banking with us. We wish to inform you that INR 3000.00 has been debited from your A/c no. XX138884 on 29-11-2025 23:33:41 at PUR/CAU REVENUE",
+      "expected": {
+        "kind": "txn",
+        "type": "debit",
+        "amount": 3000.0,
+        "account": "XX8884",
+        "payee": "revenue",
+        "date": "2025-11-29",
+        "time": "23:33:41"
+      }
+    },
+    {
+      "id": "axis_cc_spend",
+      "from": "alerts@axisbank.com",
+      "subject": "Transaction alert on your Axis Bank Credit Card",
+      "body": "Transaction Amount: INR 58210 Merchant Name: SAMPLEMART ONLINE Axis Bank Credit Card No. XX4023 Date & Time: 12-02-2026, 11:05:00 IST Available Limit*: INR 240100 Total Credit Limit*: INR 300000",
+      "expected": {
+        "kind": "txn",
+        "type": "debit",
+        "amount": 58210.0,
+        "account": "XX4023",
+        "payee": "samplemart online",
+        "date": "2026-02-12",
+        "time": "11:05:00"
+      }
+    },
+    {
+      "id": "axis_cc_reversal",
+      "from": "alerts@axisbank.com",
+      "subject": "INR 58210 txn. reversed at SAMPLEMART ONLINE",
+      "body": "Transaction Amount: INR 58210 Merchant Name: SAMPLEMART ONLINE Axis Bank Credit Card No. XX4023 Date & Time: 12-02-26, 18:22:10 IST Transaction Status: REVERSED",
+      "expected": {
+        "kind": "txn",
+        "type": "credit",
+        "amount": 58210.0,
+        "account": "XX4023",
+        "payee": "samplemart online",
+        "date": "2026-02-12",
+        "time": "18:22:10"
+      }
+    },
+    {
+      "id": "ignore_axis_cc_unknown_status",
+      "from": "alerts@axisbank.com",
+      "subject": null,
+      "body": "Transaction Amount: INR 1200 Merchant Name: SAMPLEMART ONLINE Axis Bank Credit Card No. XX4023 Transaction Status: SOME UNSEEN STATUS",
+      "expected": {
+        "kind": "ignore",
+        "why": "a status this reader doesn't know is never guessed into a spend: a reversal read as a spend counts the money twice"
+      }
+    },
+    {
+      "id": "ignore_axis_cc_blank_status",
+      "from": "alerts@axisbank.com",
+      "subject": null,
+      "body": "Transaction Amount: INR 58210 Merchant Name: SAMPLEMART ONLINE Axis Bank Credit Card No. XX4023 Date & Time: 12-02-26, 18:22:10 IST Transaction Status:",
+      "expected": {
+        "kind": "ignore",
+        "why": "a status field left blank is not the same as no status; it is not read as a spend"
+      }
+    }
+  ]
+}
