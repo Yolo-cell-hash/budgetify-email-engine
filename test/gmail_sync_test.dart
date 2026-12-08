@@ -522,6 +522,69 @@ void main() {
       expect((await sync.connect()).added, 1);
     });
 
+    group('ICICI iMobile: the email and its SMS share the UPI reference', () {
+      // The SMS ICICI sent for the payment in icici_alerts.json gives the
+      // email's "transaction ID" as "UPI:<ref>" (checked on the real pair,
+      // 2026-12-08). Payee, account and reference anonymised as there.
+      final sample = ((jsonDecode(
+        File('test/fixtures/emails/icici_alerts.json').readAsStringSync(),
+      ) as Map<String, dynamic>)['samples'] as List)
+          .cast<Map<String, dynamic>>()
+          .firstWhere((s) => s['id'] == 'icici_imobile_upi_payment');
+      final html = [
+        for (final p in (sample['body'] as String).split('\n\n'))
+          '<p>${const HtmlEscape().convert(p)}</p>',
+      ].join();
+      Map<String, dynamic> email() => _message(
+            'i1',
+            from: 'ICICI Bank <customernotification@icici.bank.in>',
+            auth: 'mx.google.com; dkim=pass header.i=@icici.bank.in; '
+                'dmarc=pass (p=REJECT sp=REJECT dis=NONE) '
+                'header.from=icici.bank.in',
+            html: html,
+            received: DateTime(2026, 12, 6, 21, 44, 40),
+          );
+      TransactionModel iciciSms({String ref = '111400123456'}) =>
+          TransactionModel(
+            amount: 1000,
+            type: TransactionType.debit,
+            sender: 'JX-ICICIT-S',
+            message: 'ICICI Bank Acct XX417 debited for Rs 1000.00 on '
+                '06-Dec-26; ROHAN VASANTRAO credited. UPI:$ref. Call '
+                '18002662 for dispute. SMS BLOCK 417 to 9215676766.',
+            detectedAt: DateTime(2026, 12, 6, 21, 44, 20),
+            accountInfo: 'XX417',
+          );
+      GmailSyncService december() => GmailSyncService(
+            authorizer: auth,
+            db: db,
+            httpClient: gmail.client,
+            now: () => DateTime(2026, 12, 8, 10),
+          );
+
+      test('SMS first: the email is not added', () async {
+        await db.insertTransaction(iciciSms());
+        gmail.messages['i1'] = email();
+        final r = await december().connect();
+        expect(r.added, 0);
+        expect(r.alreadyFromSms, 1);
+        expect(await db.getAllTransactions(), hasLength(1));
+      });
+
+      test('email first: the SMS is recognised as already stored', () async {
+        gmail.messages['i1'] = email();
+        expect((await december().connect()).added, 1);
+        expect(await GmailSyncService.smsHasEmailTwin(db, iciciSms()), isTrue);
+      });
+
+      test('another payment of the same amount that minute stays its own',
+          () async {
+        await db.insertTransaction(iciciSms(ref: '111400999999'));
+        gmail.messages['i1'] = email();
+        expect((await december().connect()).added, 1);
+      });
+    });
+
     test('without Gmail connected the SMS path asks nothing', () async {
       await db.insertTransaction(TransactionModel(
         amount: 100,

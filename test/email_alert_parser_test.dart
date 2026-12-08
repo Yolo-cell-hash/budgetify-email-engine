@@ -36,7 +36,9 @@ void main() {
     ('hdfc_alerts.json', 'HDFC', 'HDFC Bank', false, AppCurrency.inr),
     // HDFC shapes known only from public, anonymised alerts.
     ('hdfc_public_alerts.json', 'HDFC', 'HDFC Bank', true, AppCurrency.inr),
-    // ICICI, known only from public, anonymised alerts so far.
+    // ICICI: the shapes a real email confirmed (iMobile UPI payment), then
+    // those known only from public, anonymised alerts.
+    ('icici_alerts.json', 'ICICI', 'ICICI Bank', false, AppCurrency.inr),
     ('icici_public_alerts.json', 'ICICI', 'ICICI Bank', true, AppCurrency.inr),
     // SBI and SBI Card, known only from public, anonymised alerts so far.
     ('sbi_public_alerts.json', 'SBI', 'State Bank of India', true,
@@ -201,6 +203,40 @@ void main() {
       );
       expect(r.transaction!.category, 'Food & Dining');
       expect(r.transaction!.isClassified, isTrue);
+    });
+
+    test("ICICI's iMobile alert is stored without its helplines", () {
+      final s = (jsonDecode(
+        File('test/fixtures/emails/icici_alerts.json').readAsStringSync(),
+      ) as Map<String, dynamic>)['samples'][0] as Map<String, dynamic>;
+      final t = EmailAlertParser.parseText(
+        from: s['from'] as String,
+        text: s['body'] as String,
+        receivedAt: received,
+      ).transaction!;
+      expect(
+        t.message,
+        'Dear Customer, You have successfully made a UPI payment of ₹1,000 '
+        'using the iMobile app to ROHAN VASANTRAO PATIL. The payment was '
+        'initiated from your ICICI bank account XXXXXXXX4417 through '
+        'transaction ID 111400123456 on Dec 06, 2026 at 09:44 PM.',
+      );
+    });
+
+    test('an iMobile payment to a bare VPA is named after the VPA', () {
+      final r = EmailAlertParser.parseText(
+        from: 'customernotification@icici.bank.in',
+        text: 'Dear Customer, You have successfully made a UPI payment of '
+            '₹240 using the iMobile app to swiggy.stores@icici. The payment '
+            'was initiated from your ICICI bank account XXXXXXXX4417 through '
+            'transaction ID 111400123457 on Dec 07, 2026 at 01:05 PM.',
+        receivedAt: received,
+      );
+      final t = r.transaction!;
+      expect(t.merchantName?.toLowerCase(), contains('swiggy'));
+      expect(t.reviewReasons, isNull);
+      expect(r.upiRef, '111400123457');
+      expect([t.detectedAt.hour, t.detectedAt.minute], [13, 5]);
     });
 
     test('a card reversal is a refund credit', () {

@@ -178,8 +178,9 @@ class EmailAlertParser {
       id: 'ICICI',
       name: 'ICICI Bank',
       domains: ['icicibank.com', 'icici.bank.in'],
-      // Alerts come from several mailboxes (credit_cards@, cards@, and others
-      // not yet seen in a real inbox), so this lists only what to keep OUT:
+      // Alerts come from several mailboxes (credit_cards@, cards@,
+      // customernotification@ for iMobile payments, and others not yet
+      // seen in a real inbox), so this lists only what to keep OUT:
       // statements and offers. A non-alert email from a kept mailbox still
       // has to match one of ICICI's exact alert sentences to count.
       alertMailbox: _notStatementsOrOffers,
@@ -569,6 +570,8 @@ class EmailAlertParser {
     r'For more details on Service charges|©|\(c\)\s*HDFC Bank'
     // Saraswat's sign-off, before its helpdesk number.
     r'|We advise that you keep this email'
+    // ICICI's, before its NRI helpline and the never-share-your-OTP note.
+    r'|In case you did not initiate this (?:request|transaction)'
     // NKGSB's "Not You?Call 18002671917", right after the balance, and
     // the quote mark some of its alerts open it with.
     r'|"?\s*Not You\s*\?\s*Call'
@@ -892,6 +895,30 @@ class EmailAlertParser {
     // spend from credit_cards@icicibank.com (Nov 2023) — plus a public
     // dataset's account alert with a "UPI/P2A/<ref>/<vpa>" narration.
     'ICICI': [
+      // REAL (customernotification@icici.bank.in, 6 Dec 2026), subject
+      // "Alert for transaction through ICICI Bank iMobile": "You have
+      //  successfully made a UPI payment of ₹1,000 using the iMobile app to
+      //  ROHAN VASANTRAO PATIL. The payment was initiated from your ICICI
+      //  bank account XXXXXXXX4417 through transaction ID 111400123456 on
+      //  Dec 06, 2026 at 09:44 PM." ICICI emails a UPI payment made in its
+      //  own app. Sample: icici_alerts.json.
+      // The transaction ID is the UPI reference ICICI's SMS for the same
+      // payment gives as "UPI:<12 digits>" (checked on the real pair,
+      // 2026-12-08), so the two rows pair by reference. A payee with no
+      // name on file is assumed to appear as its VPA; the build names its
+      // local part.
+      _EmailTemplate(
+        'UPI debit',
+        TransactionType.debit,
+        r'You have successfully made a UPI payment of '
+            '$_amt using (?:the )?iMobile(?: Pay)?(?: app)? to '
+            r'(?<payee>.+?)\.\s*The payment was initiated from your ICICI '
+            r'Bank account X*\d*?(?<acct>\d{3,4}) through transaction ID:?\s*'
+            r'(?:(?<ref>\d{12})\b|\S+) on '
+            '$_iciciDate'
+            r'(?: at (?<time>\d{1,2}:\d{2}(?::\d{2})?\s*[ap]\.?m\.?))?',
+        confirmed: true,
+      ),
       // "Your ICICI Bank Account XX214 has been debited with INR 450.00 on
       //  06-Dec-26. Info: UPI/633712345678/SRI SAI TIFFINS/…" — and credited.
       _EmailTemplate(
@@ -1972,11 +1999,13 @@ class _EmailTemplate {
   /// ("RTGS to A/c XX7848").
   final String? Function(RegExpMatch m)? payeeFrom;
 
-  /// False for a PUBLIC shape in a bank whose other templates come from
-  /// real email: its rows go to the review queue
-  /// ([ReviewReasons.unconfirmedFormat]). A bank known only from public
-  /// samples says so once, in [_EmailBank.confirmed].
-  final bool confirmed;
+  /// Whether a real email has confirmed this shape. Null (the default)
+  /// leaves it to [_EmailBank.confirmed]. False marks a PUBLIC shape in a
+  /// bank whose other templates come from real email; true, a shape a real
+  /// email confirmed in a bank still known mostly from public samples
+  /// (ICICI's iMobile UPI payment). Rows of an unconfirmed shape go to the
+  /// review queue ([ReviewReasons.unconfirmedFormat]).
+  final bool? confirmed;
 
   _EmailTemplate(
     this.rail,
@@ -1985,7 +2014,7 @@ class _EmailTemplate {
     this.payeeIsNarration = false,
     this.category,
     this.payeeFrom,
-    this.confirmed = true,
+    this.confirmed,
   })  : pattern = RegExp(pattern, caseSensitive: false),
         skipReason = null;
 
@@ -2054,7 +2083,7 @@ class _EmailTemplate {
       if (payeeUnknown) ReviewReasons.payeeUnknown,
       // Read with a shape known only from someone else's email: it goes to
       // the review queue until a real one confirms the template.
-      if (!confirmed || !confirmedBank) ReviewReasons.unconfirmedFormat,
+      if (!(confirmed ?? confirmedBank)) ReviewReasons.unconfirmedFormat,
     ];
 
     return EmailAlertResult._(
@@ -2093,10 +2122,11 @@ class _EmailBank {
   /// Which mailboxes on those domains send transaction alerts.
   final RegExp alertMailbox;
 
-  /// False while every template of this bank comes from someone else's
-  /// published email, none from a real one in a Budgetify user's mailbox:
-  /// all its rows go to the review queue. Set it true when real mail
-  /// confirms the templates (and mark any still unconfirmed one by one).
+  /// False while the templates of this bank come from someone else's
+  /// published email, not from a real one in a Budgetify user's mailbox:
+  /// their rows go to the review queue. A template a real email confirmed
+  /// says `confirmed: true` itself. Set this true when real mail confirms
+  /// the bank's everyday shapes (and mark any still unconfirmed one by one).
   final bool confirmed;
 
   /// The currency its alerts are in, and so the books they may be read into:
