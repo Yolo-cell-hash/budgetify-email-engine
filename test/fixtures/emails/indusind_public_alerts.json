@@ -1,14 +1,15 @@
 {
   "_about": [
     "IndusInd Bank: NO published sample exists (checked 2026-12-07). github.com/akhilnarang/bank-email-parser (MIT, parsers/indusind.py) has regexes for the account alert (narration 'UPI/<ref>/<DR|CR>/<name>/<bank>/<vpa>' or 'N/<UTR>/<IFSC>/<name>'), the credit-card spend and the card payment, but its tests feed it no IndusInd email. Every sample here is BUILT FROM THOSE REGEXES, with invented names, amounts, accounts and references; the sender address is assumed.",
-    "This is the weakest bank of the 2026-12-07 batch. Every IndusInd template is PUBLIC (EmailAlertParser: IndusInd is confirmed: false), so each row goes to the review queue; an email that matches none is kept and read again once a template fits.",
+    "indusind_upi_debit is the guessed form of the UPI account alert, which real mail has since confirmed (indusind_alerts.json). It stays to pin a VPA with a dot in it and no space before the full stop; the confirmed template reads it, so it carries no review flag, and the VPA names the payee.",
+    "This is the weakest bank of the 2026-12-07 batch. Every IndusInd template but the UPI account alert is PUBLIC (EmailAlertParser: IndusInd is confirmed: false), so each row goes to the review queue; an email that matches none is kept and read again once a template fits.",
     "The account alert carries no date: the row takes the email's arrival day (2026-11-28 in the test).",
     "`expected` works as in hdfc_alerts.json."
   ],
   "samples": [
     {
       "id": "indusind_upi_debit",
-      "from": "alerts@indusind.com",
+      "from": "indusind_bank@indusind.com",
       "subject": null,
       "body": "Dear Customer, Your IndusInd Bank Account 1234XXXX5678 has been Debited for INR 250.00 towards UPI/612345678901/DR/RAVI KUM/HDFC/ravi.k@okhdfc. The balance available in your Account is INR 10,000.00.",
       "expected": {
@@ -16,9 +17,10 @@
         "type": "debit",
         "amount": 250.0,
         "account": "XX5678",
-        "payee": "ravi kum",
+        "payee": "ravi k",
         "date": "2026-11-28",
-        "ref": "612345678901"
+        "ref": "612345678901",
+        "unconfirmed": false
       }
     },
     {

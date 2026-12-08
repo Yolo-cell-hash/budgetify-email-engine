@@ -207,7 +207,9 @@ class EmailAlertParser {
     // template is PUBLIC, so every row goes to the review queue until a
     // real email confirms it. Senders seen in public samples: alerts@ on
     // axis.bank.in and axisbank.com, bankalerts@ and no-reply@kotak.com;
-    // none published for the other three. Mailboxes as for ICICI.
+    // none published for YES and IDFC FIRST. IndusInd's account alerts come
+    // from indusind_bank@indusind.com (real mail, 2026-12-08; sometimes
+    // spelled IndusInd_Bank@). Mailboxes as for ICICI.
     _EmailBank(
       id: 'Axis',
       name: 'Axis Bank',
@@ -575,6 +577,10 @@ class EmailAlertParser {
     // NKGSB's "Not You?Call 18002671917", right after the balance, and
     // the quote mark some of its alerts open it with.
     r'|"?\s*Not You\s*\?\s*Call'
+    // IndusInd's, right after the balance, and its banner asking people
+    // to update their details.
+    r'|For any further assistance or guidance'
+    r'|Please visit your nearest branch or call 1860'
     // Chase's line after the alert table.
     r'|You are receiving this alert because'
     // Capital One's note on pending authorizations, after the sentence.
@@ -1378,12 +1384,37 @@ class EmailAlertParser {
       // other parser books the first as a debit and the second as a credit;
       // they name no direction, so they wait for a real email.
     ],
-    // IndusInd: no sample anywhere, so each shape is built from the other
-    // parser's regex alone — the weakest of this batch.
+    // IndusInd: the UPI account alert is real (both directions, forwarded
+    // 2026-12-08); every other shape is still built from the other parser's
+    // regex alone, and stays in the review queue.
     'IndusInd': [
-      // "Your IndusInd Bank Account 1234XXXX5678 has been Debited for INR
-      //  250.00 towards UPI/612345678901/DR/RAVI KUM/HDFC/ravi@okhdfc. The
-      //  balance available in your Account is INR …"
+      // "Your IndusInd Bank Account No. 10XXXXXX4821 has been Debited for
+      //  INR 6,000.00 towards UPI/634100067890/DR/amit/MAHB/sk4410-3@okaxis .
+      //  The balance available in your Account is INR …"
+      // The narration is UPI/<ref>/<DR|CR>/<name>/<other bank>/<VPA>, a
+      // credit's with "/UPI" after it, and a space before the full stop.
+      // The name is cut to four letters ("ROHI", "amit"), so the VPA names
+      // the payee, as it does in IndusInd's SMS for the same account. No
+      // date: the row takes the email's time, sent within the minute.
+      for (final (dir, type) in [
+        ('Debited', TransactionType.debit),
+        ('Credited', TransactionType.credit),
+      ])
+        _EmailTemplate(
+          'UPI ${dir == 'Debited' ? 'debit' : 'credit'}',
+          type,
+          r'IndusInd (?:Bank )?Account (?:No\.\s*)?[\dX]*?(?<acct>\d{4}) '
+              'has been $dir for $_amt towards '
+              r'(?<payee>UPI/(?<ref>\d{12})/(?:DR|CR)/(?<name>[^/]*)/[^/]*/'
+              r'(?<vpa>[^/\s]+@[^/\s]+)(?:/[^/\s]*)*)'
+              r'\s*\.\s*(?:The balance|Call\s|$)',
+          payeeFrom: (m) =>
+              EmailAlertParser._vpaName(m.namedGroup('vpa')) ??
+              EmailAlertParser._cleanPayee(m.namedGroup('name')),
+          confirmed: true,
+        ),
+      // Any other narration ("N/<UTR>/<IFSC>/<NAME>" for NEFT): the same
+      // sentence, but how IndusInd spells it is still a guess.
       for (final (dir, type) in [
         ('Debited', TransactionType.debit),
         ('Credited', TransactionType.credit),

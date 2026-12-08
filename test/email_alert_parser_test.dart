@@ -50,6 +50,10 @@ void main() {
     ('axis_public_alerts.json', 'Axis', 'Axis Bank', true, AppCurrency.inr),
     ('kotak_public_alerts.json', 'Kotak', 'Kotak Mahindra Bank', true,
         AppCurrency.inr),
+    // IndusInd: the UPI account alert a real email confirmed, then the
+    // shapes known only from someone else's regexes.
+    ('indusind_alerts.json', 'IndusInd', 'IndusInd Bank', false,
+        AppCurrency.inr),
     ('indusind_public_alerts.json', 'IndusInd', 'IndusInd Bank', true,
         AppCurrency.inr),
     ('yes_public_alerts.json', 'YES', 'YES Bank', true, AppCurrency.inr),
@@ -336,6 +340,69 @@ void main() {
       );
       expect(r.transaction!.merchantName, isNot(contains('#')));
       expect(r.transaction!.merchantName, isNot(contains('8098')));
+    });
+  });
+
+  group('IndusInd (real mail, 2026-12-08)', () {
+    final real = ((jsonDecode(
+      File('test/fixtures/emails/indusind_alerts.json').readAsStringSync(),
+    ) as Map<String, dynamic>)['samples'] as List)
+        .cast<Map<String, dynamic>>();
+    final debit = real.firstWhere((s) => s['id'] == 'indusind_upi_debit');
+    final debitBody = debit['body'] as String;
+
+    EmailAlertResult read(String body) => EmailAlertParser.parseText(
+          from: 'indusind_bank@indusind.com',
+          text: body,
+          receivedAt: received,
+        );
+
+    test('the stored alert stops at the balance', () {
+      final message = read(debitBody).transaction!.message;
+      expect(message, endsWith('INR 2,450.10.'));
+      expect(message, isNot(contains('Relationship Manager')));
+      expect(message, isNot(contains('reachus@indusind.com')));
+      expect(message, isNot(contains('nearest branch')));
+    });
+
+    test('the update-your-details banner is cut wherever it sits', () {
+      const banner = 'Please visit your nearest branch or call 1860 267 '
+          '7777/ 91 22 4406 6666 to update your details.';
+      // Above the greeting, and between the alert and the sign-off.
+      final above = read('$banner\n\n$debitBody').transaction!;
+      expect(above.message, startsWith('Dear Customer'));
+      final alert = debitBody.substring(0, debitBody.indexOf('\n\nFor any'));
+      final between = read('$alert\n\n$banner').transaction!;
+      expect(between.message, isNot(contains('nearest branch')));
+      expect(between.amount, 6000.0);
+    });
+
+    test('both spellings of the alert mailbox are trusted', () {
+      final pass = _gmailPass.replaceAll('hdfcbank.bank.in', 'indusind.com');
+      for (final from in [
+        'indusind_bank@indusind.com',
+        'IndusInd_Bank@indusind.com',
+      ]) {
+        expect(EmailAlertParser.isTrusted(from, pass), isTrue, reason: from);
+      }
+    });
+
+    test('a masked VPA leaves the cut name to name the payee', () {
+      final t = read(debitBody.replaceFirst(
+              'sk4410-3@okaxis', '******4410@okaxis'))
+          .transaction!;
+      expect(t.merchantName?.toLowerCase(), 'amit');
+      expect(t.reviewReasons, isNull);
+    });
+
+    test('a NEFT narration is still read by the unconfirmed template', () {
+      final t = read(debitBody.replaceFirst(
+              'UPI/634100067890/DR/amit/MAHB/sk4410-3@okaxis',
+              'N/SAMPN52026011512345/HDFC0001234/ACME TRADERS'))
+          .transaction!;
+      expect(t.amount, 6000.0);
+      expect(t.merchantName?.toLowerCase(), 'acme traders');
+      expect(t.reviewReasons, ReviewReasons.unconfirmedFormat);
     });
   });
 
