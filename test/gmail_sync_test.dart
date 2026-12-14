@@ -7,6 +7,7 @@ import 'package:budget_tracker/services/drive_backup_service.dart';
 import 'package:budget_tracker/services/email_alert_parser.dart';
 import 'package:budget_tracker/services/gmail_client.dart';
 import 'package:budget_tracker/services/gmail_sync_service.dart';
+import 'package:budget_tracker/services/transaction_reconciler.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -506,7 +507,7 @@ void main() {
       final r = await sync.connect();
       expect(r.added, 0);
       expect(await db.getAllTransactions(), hasLength(1));
-      expect(r.alreadyFromSms, 1, reason: 'reported, not "nothing new"');
+      expect(r.alreadyTracked, 1, reason: 'reported, not "nothing new"');
     });
 
     test('email first: the SMS is recognised as already stored', () async {
@@ -567,7 +568,7 @@ void main() {
         gmail.messages['i1'] = email();
         final r = await december().connect();
         expect(r.added, 0);
-        expect(r.alreadyFromSms, 1);
+        expect(r.alreadyTracked, 1);
         expect(await db.getAllTransactions(), hasLength(1));
       });
 
@@ -651,6 +652,89 @@ void main() {
       expect(await twin(), isTrue);
       expect(await twin(when: at.add(const Duration(hours: 2))), isFalse);
       expect(await twin(type: TransactionType.credit), isFalse);
+    });
+  });
+
+  group('the same payment by app alert and by email is stored once', () {
+    // m1 is Rs.100 to SNEHA SUNIL JADHAV from A/c 9463, emailed at 22:05.
+    final paidAt = DateTime(2026, 11, 23, 22, 3);
+    TransactionModel alert({
+      String payee = 'Sneha Sunil Jadhav',
+      DateTime? at,
+    }) =>
+        TransactionModel(
+          amount: 100,
+          type: TransactionType.debit,
+          sender: 'NOTIF-Google Pay',
+          message: '₹100 paid to $payee',
+          detectedAt: at ?? paidAt,
+          merchantName: payee,
+        );
+
+    setUp(() {
+      SharedPreferences.setMockInitialValues(
+          {TransactionReconciler.everEnabledKey: true});
+      TransactionReconciler.resetMemoForTest();
+    });
+    tearDown(TransactionReconciler.resetMemoForTest);
+
+    test('alert first: the email folds into its row', () async {
+      final id = await db.insertTransaction(alert());
+      gmail.messages['m1'] = _message('m1');
+      final r = await sync.connect();
+      expect(r.added, 0);
+      expect(r.alreadyTracked, 1);
+
+      final row = (await db.getAllTransactions()).single;
+      expect(row.id, id, reason: 'the same row, not a replacement');
+      expect(row.sender, startsWith(EmailAlertParser.senderPrefix));
+      expect(row.accountInfo, contains('9463'),
+          reason: 'what only the email knew');
+    });
+
+    test('then its SMS is recognised by the reference the email brought',
+        () async {
+      await db.insertTransaction(alert());
+      gmail.messages['m1'] = _message('m1');
+      await sync.connect();
+      expect(
+        await GmailSyncService.smsHasEmailTwin(
+          db,
+          TransactionModel(
+            amount: 100,
+            type: TransactionType.debit,
+            sender: 'AD-HDFCBK-S',
+            message: 'Sent Rs.100.00 From HDFC Bank A/C *9463 '
+                'On 23/11/26 Ref 133267766765',
+            detectedAt: paidAt,
+          ),
+        ),
+        isTrue,
+      );
+    });
+
+    test('email first: the alert is dropped', () async {
+      gmail.messages['m1'] = _message('m1');
+      expect((await sync.connect()).added, 1);
+      expect(await TransactionReconciler().shouldDropIncomingNotifTxn(alert()),
+          isTrue);
+    });
+
+    test('an alert of the same amount to someone else stays its own payment',
+        () async {
+      await db.insertTransaction(alert(payee: 'Ramesh Auto'));
+      gmail.messages['m1'] = _message('m1');
+      expect((await sync.connect()).added, 1);
+      expect(await db.getAllTransactions(), hasLength(2));
+    });
+
+    test('an app alert the person deleted is not brought back by its email',
+        () async {
+      final id = await db.insertTransaction(alert());
+      await db.deleteTransaction(id);
+      gmail.messages['m1'] = _message('m1');
+      expect((await sync.connect()).added, 0);
+      expect(await db.getAllTransactions(), isEmpty);
     });
   });
 }

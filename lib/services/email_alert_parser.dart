@@ -112,7 +112,7 @@ class EmailAlertParser {
   /// five different mailboxes on aubank.in (creditcard.alerts@,
   /// creditcards.alert@, aucreditcard.alerts@ …), and banks are moving to
   /// RBI's .bank.in, so each bank lists its legacy and .bank.in domains.
-  /// Every one of these publishes DMARC p=reject (docs/email-alert-formats.md).
+  /// Every one of these publishes DMARC p=reject (notes/email-alert-formats.md).
   /// A domain alone is still too wide — banks also mail job adverts, lead
   /// notices and statements from it — so each bank also says which mailboxes
   /// carry alerts. Add a bank only with real emails and templates for it.

@@ -38,7 +38,7 @@ abstract class GmailAuthorizer {
 /// Authorization only — no Google sign-in, no ID token, no web client: the
 /// app needs a token to read mail, not to know who the person is. The
 /// Android OAuth client is matched by package name and signing-key SHA-1
-/// in the Google Cloud project (docs/gmail-sync-setup.md).
+/// in the Google Cloud project (notes/gmail-sync-setup.md).
 ///
 /// One grant covers every scope the app has: revoking a token ([revoke], on
 /// Gmail's Disconnect) withdraws Drive's access too, and Drive backup then

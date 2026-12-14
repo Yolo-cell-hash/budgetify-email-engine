@@ -209,15 +209,15 @@ void main() {
     await tester.pump(const Duration(seconds: 7));
   });
 
-  testWidgets('alerts already tracked from SMS are reported as such',
+  testWidgets('alerts already tracked are reported as such',
       (tester) async {
     SharedPreferences.setMockInitialValues(
         {'gmail_sync_account': 'me@gmail.com'});
-    sync.next = const GmailSyncResult(read: 40, alreadyFromSms: 27);
+    sync.next = const GmailSyncResult(read: 40, alreadyTracked: 27);
     await pump(tester);
     await tester.tap(find.byKey(const ValueKey('gmail-read-now')));
     await tester.pumpAndSettle();
-    expect(find.text('Read 27 payment alerts, all already tracked from your SMS'),
+    expect(find.text('Read 27 payment alerts, all already tracked'),
         findsOneWidget);
     expect(find.text('No new transactions in your bank emails'), findsNothing);
     await tester.pump(const Duration(seconds: 7));

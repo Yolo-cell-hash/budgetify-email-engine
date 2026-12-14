@@ -145,7 +145,7 @@ void main() {
   }
 
   group('other banks are refused until they have templates', () {
-    // docs/email-alert-formats.md: public samples from other banks, kept
+    // notes/email-alert-formats.md: public samples from other banks, kept
     // for the next templates. Until a bank is added, its
     // emails must produce nothing — and the look-alike marketing never.
     final others = (jsonDecode(

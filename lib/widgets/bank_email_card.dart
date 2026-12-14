@@ -269,8 +269,8 @@ void showGmailResultToast(BuildContext context, GmailSyncResult result) {
       showAppToast(context,
           message: result.added > 0
               ? l10n.bankEmailAdded(result.added)
-              : result.alreadyFromSms > 0
-                  ? l10n.bankEmailAlreadyFromSms(result.alreadyFromSms)
+              : result.alreadyTracked > 0
+                  ? l10n.bankEmailAlreadyTracked(result.alreadyTracked)
                   : l10n.bankEmailNothingNew,
           type: result.added > 0 ? AppToastType.success : AppToastType.info);
     case GmailSyncProblem.network:

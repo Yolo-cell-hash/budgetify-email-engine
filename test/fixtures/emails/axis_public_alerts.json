@@ -1,6 +1,6 @@
 {
   "_about": [
-    "Axis Bank alert shapes known only from public, anonymised alerts (checked 2026-12-07). The two account alerts moved here from other_banks.json (Scribd uploads, Dec 2024 / Dec 2025 / Nov 2025; see docs/email-alert-formats.md). The credit-card spend and reversal are the label/value card in github.com/akhilnarang/bank-email-parser (MIT, parsers/axis.py, tests/test_new_parsers.py), flattened as htmlToText gives it.",
+    "Axis Bank alert shapes known only from public, anonymised alerts (checked 2026-12-07). The two account alerts moved here from other_banks.json (Scribd uploads, Dec 2024 / Dec 2025 / Nov 2025; see notes/email-alert-formats.md). The credit-card spend and reversal are the label/value card in github.com/akhilnarang/bank-email-parser (MIT, parsers/axis.py, tests/test_new_parsers.py), flattened as htmlToText gives it.",
     "axis_upi_credit_assumed is NOT from any source: it assumes 'Amount Credited' mirrors the real 'Amount Debited' table. Names, amounts, accounts and references are invented in the published shape; the credit-card sender address is assumed.",
     "Every Axis template is PUBLIC (EmailAlertParser: Axis is confirmed: false), so each row goes to the review queue. When a real Axis email arrives, add it and correct the template if it differs.",
     "`expected` works as in hdfc_alerts.json."

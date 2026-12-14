@@ -91,7 +91,7 @@ void main() {
   });
 
   test('nothing new, or read too recently: silence', () async {
-    sync.next = const GmailSyncResult(read: 3, alreadyFromSms: 3);
+    sync.next = const GmailSyncResult(read: 3, alreadyTracked: 3);
     await run();
     sync.next = null; // syncIfDue: not connected, or read within 15 min
     await run();

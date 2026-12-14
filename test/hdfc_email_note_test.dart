@@ -56,6 +56,11 @@ void main() {
       ));
 
   group('who it is due for', () {
+    test('an alert from the HDFC app is not an SMS', () async {
+      await row('NOTIF-HDFC Bank');
+      expect(await HdfcEmailNote.isDue(db: db, now: now), isFalse);
+    });
+
     test('a recent HDFC SMS makes it due', () async {
       await row('AX-HDFCBK-S');
       expect(await HdfcEmailNote.isDue(db: db, now: now), isTrue);

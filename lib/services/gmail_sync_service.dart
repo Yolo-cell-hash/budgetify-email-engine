@@ -10,6 +10,7 @@ import 'drive_backup_service.dart';
 import 'email_alert_parser.dart';
 import 'gmail_client.dart';
 import 'sms_parser_service.dart';
+import 'transaction_reconciler.dart';
 
 /// Why a sync could not run.
 enum GmailSyncProblem {
@@ -33,9 +34,10 @@ class GmailSyncResult {
   final int read;
 
   /// Payment alerts not added because the same payment was already stored
-  /// from its SMS. On a first connect this is usually most of them, and
-  /// "nothing new" would read as if the emails had not been understood.
-  final int alreadyFromSms;
+  /// from its SMS or an app alert. On a first connect this is usually most
+  /// of them, and "nothing new" would read as if the emails had not been
+  /// understood.
+  final int alreadyTracked;
 
   final GmailSyncProblem? problem;
 
@@ -46,7 +48,7 @@ class GmailSyncResult {
   const GmailSyncResult({
     this.added = 0,
     this.read = 0,
-    this.alreadyFromSms = 0,
+    this.alreadyTracked = 0,
     this.problem,
     this.rows = const [],
   });
@@ -54,7 +56,7 @@ class GmailSyncResult {
   const GmailSyncResult.failed(GmailSyncProblem this.problem)
       : added = 0,
         read = 0,
-        alreadyFromSms = 0,
+        alreadyTracked = 0,
         rows = const [];
 
   bool get ok => problem == null;
@@ -341,7 +343,7 @@ class GmailSyncService {
     final client = _http();
     final stored = <TransactionModel>[];
     var read = 0;
-    var alreadyFromSms = 0;
+    var alreadyTracked = 0;
     var newest = watermarkMs ?? 0;
     final newlySeen = <String>[];
     var domainsDone = uncovered.isEmpty;
@@ -399,11 +401,14 @@ class GmailSyncService {
         if (alert == null) continue;
         final at = alert.receivedAt.millisecondsSinceEpoch;
         if (at > newest) newest = at;
-        switch (await _store(alert, stored)) {
+        // In the one queue with SMS and app alerts: each looks for the
+        // others' copy of the payment before saving its own.
+        switch (await TransactionReconciler.oneAtATime(
+            () => _store(alert!, stored))) {
           case _Stored.added:
             break;
-          case _Stored.alreadyFromSms:
-            alreadyFromSms++;
+          case _Stored.alreadyTracked:
+            alreadyTracked++;
           case _Stored.unreadable:
             unread[id] = _signature;
           case _Stored.skipped:
@@ -421,7 +426,7 @@ class GmailSyncService {
       return GmailSyncResult(
           added: stored.length,
           read: read,
-          alreadyFromSms: alreadyFromSms,
+          alreadyTracked: alreadyTracked,
           problem: GmailSyncProblem.network,
           rows: stored);
     } finally {
@@ -436,7 +441,7 @@ class GmailSyncService {
     return GmailSyncResult(
         added: stored.length,
         read: read,
-        alreadyFromSms: alreadyFromSms,
+        alreadyTracked: alreadyTracked,
         rows: stored);
   }
 
@@ -491,7 +496,8 @@ class GmailSyncService {
   /// Parse one email and store it the way an SMS is stored: the user's
   /// mutes, payee aliases, direction overrides and rules all apply, a
   /// deleted row stays deleted, and the same payment already stored from
-  /// its SMS is not added twice. A stored row is appended to [into].
+  /// its SMS or an app alert is not added twice. A stored row is appended to
+  /// [into].
   Future<_Stored> _store(EmailAlert alert, List<TransactionModel> into) async {
     final result = _parse(alert);
     var txn = result.transaction;
@@ -519,7 +525,13 @@ class GmailSyncService {
       upiRef: result.upiRef,
       accountInfo: txn.accountInfo,
     )) {
-      return _Stored.alreadyFromSms;
+      return _Stored.alreadyTracked;
+    }
+    // Already here as an app alert ("₹250 paid to Swiggy"): the email folds
+    // into that row as its SMS would, bringing the account and the reference.
+    // Inert until app alerts are first switched on.
+    if (await TransactionReconciler().absorbIntoNotifTwin(txn)) {
+      return _Stored.alreadyTracked;
     }
 
     final rule = await _db.findMatchingRule(txn.merchantName, txn.type);
@@ -555,7 +567,9 @@ class GmailSyncService {
 /// What happened to one email in [GmailSyncService._store].
 enum _Stored {
   added,
-  alreadyFromSms,
+
+  /// The same payment is already stored, from its SMS or from an app alert.
+  alreadyTracked,
 
   /// A bank alert no template fits yet: kept for a later reader.
   unreadable,
